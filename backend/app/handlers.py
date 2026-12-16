@@ -1,0 +1,541 @@
+"""Обработчики API. Не зависят от веб-фреймворка: получают Ctx, возвращают dict/list или (status, dict)."""
+import asyncio
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+
+from . import repo
+from .config import Settings
+from .domain import rules
+from .errors import ApiError, Conflict
+from .security import hash_password, make_token, verify_password
+
+
+@dataclass
+class Ctx:
+    s: object
+    settings: Settings
+    user: dict | None = None
+    params: dict = field(default_factory=dict)
+    query: dict = field(default_factory=dict)
+    body: dict = field(default_factory=dict)
+    ip: str = ""
+
+    @property
+    def now(self) -> datetime:
+        return datetime.now(timezone(timedelta(hours=self.settings.tz_offset_hours)))
+
+    @property
+    def today(self) -> date:
+        return self.now.date()
+
+    @property
+    def tid(self) -> str:
+        return self.user["tenant_id"]
+
+
+@dataclass
+class Route:
+    method: str
+    path: str
+    fn: object
+    roles: tuple | None
+    auth: bool
+
+
+ROUTES: list[Route] = []
+
+
+def route(method, path, roles=None, auth=True):
+    def deco(fn):
+        ROUTES.append(Route(method, path, fn, roles, auth))
+        return fn
+    return deco
+
+
+MANAGER = ("manager",)
+ANY = ("manager", "florist")
+
+
+def need(body: dict, *keys):
+    missing = {k: "Обязательное поле" for k in keys if body.get(k) in (None, "")}
+    if missing:
+        raise ApiError(422, "validation", "Заполните обязательные поля", missing)
+
+
+def uuid_ok(v: str) -> str:
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", v or ""):
+        raise ApiError(404, "not_found", "Не найдено")
+    return v
+
+
+# ---------------- представление заказа ----------------
+def order_view(o: dict, role: str) -> dict:
+    o = dict(o)
+    o["status_ru"] = rules.STATUS_RU[o["status"]]
+    in_work = o["status"] in ("assembling", "ready")
+    o["unread"] = o["status"] == "assembling" and o["sent_rev"] > 0 and o["ack_rev"] < o["sent_rev"]
+    o["unsent"] = o["sent_rev"] > 0 and o["rev"] > o["sent_rev"] and in_work
+    o["changed"] = o["edits"] > 0
+    if role == "florist":
+        for k in ("phone", "addr", "price", "pay", "channel", "client_id", "created_at"):
+            o.pop(k, None)
+    return o
+
+
+def events_view(events: list[dict], role: str) -> list[dict]:
+    if role != "florist":
+        return events
+    out = []
+    for e in events:
+        if e["kind"] == "edit":
+            ch = [c for c in e["changes"] if c["field"] in rules.FLORIST_FIELDS]
+            if not ch:
+                continue
+            out.append({**e, "changes": ch})
+        elif e["kind"] in ("send", "ack", "complete"):
+            out.append(e)
+    return out
+
+
+def split_changes(events: list[dict], o: dict) -> tuple[list, list]:
+    """(не прочитанные флористом изменения, не отправленные флористу изменения)."""
+    unread, unsent = [], []
+    for e in events:
+        if e["kind"] != "edit" or e["rev"] is None:
+            continue
+        if o["sent_rev"] and e["rev"] > o["sent_rev"]:
+            unsent.append(e)
+        elif o["sent_rev"] and o["ack_rev"] < e["rev"] <= o["sent_rev"]:
+            unread.append(e)
+    return unread, unsent
+
+
+# ---------------- служебное ----------------
+@route("GET", "/api/health", auth=False)
+async def health(c: Ctx):
+    row = await c.s.one("SELECT 1 AS ok")
+    return {"ok": bool(row), "time": c.now.isoformat(timespec="seconds")}
+
+
+@route("GET", "/api/config", auth=False)
+async def config(c: Ctx):
+    return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "statuses": rules.STATUS_RU,
+            "today": c.today.isoformat()}
+
+
+# ---------------- вход ----------------
+_attempts: dict[str, list[float]] = {}
+
+
+def _throttle(key: str, limit=10, window=300):
+    now = time.time()
+    hits = [t for t in _attempts.get(key, []) if now - t < window]
+    if len(hits) >= limit:
+        raise ApiError(429, "too_many", "Слишком много попыток входа. Подождите несколько минут.")
+    hits.append(now)
+    _attempts[key] = hits
+    if len(_attempts) > 5000:
+        _attempts.clear()
+
+
+def _login_result(c: Ctx, u: dict, tenant_name: str, is_demo: bool):
+    token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours)
+    return {"token": token, "user": {"id": u["id"], "name": u["name"], "role": u["role"], "email": u["email"]},
+            "tenant": {"name": tenant_name, "is_demo": is_demo}}
+
+
+@route("POST", "/api/auth/login", auth=False)
+async def login(c: Ctx):
+    need(c.body, "email", "password")
+    email = str(c.body["email"]).strip().lower()
+    _throttle(f"{c.ip}|{email}")
+    u = await repo.auth_by_email(c.s, email)
+    ok = bool(u) and u["active"] and await asyncio.to_thread(verify_password, str(c.body["password"]), u["pw_hash"])
+    if not ok:
+        raise ApiError(401, "bad_credentials", "Неверная почта или пароль")
+    await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
+    t = await repo.tenant_info(c.s, u["tenant_id"])
+    return _login_result(c, u, t["name"], t["is_demo"])
+
+
+@route("POST", "/api/auth/demo", auth=False)
+async def demo_login(c: Ctx):
+    if not c.settings.demo_mode:
+        raise ApiError(403, "demo_off", "Демо-вход отключён")
+    role = c.body.get("role")
+    if role not in ("manager", "florist"):
+        raise ApiError(422, "validation", "Выберите роль", {"role": "manager или florist"})
+    from .seed import ensure_demo
+    await ensure_demo(c.s, c.settings, c.today)
+    u = await repo.auth_demo(c.s, role)
+    if not u:
+        raise ApiError(503, "demo_missing", "Демо-данные не готовы, попробуйте ещё раз")
+    await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
+    t = await repo.tenant_info(c.s, u["tenant_id"])
+    return _login_result(c, u, t["name"], t["is_demo"])
+
+
+@route("POST", "/api/auth/register", auth=False)
+async def register(c: Ctx):
+    need(c.body, "studio", "name", "email", "password")
+    studio, name = str(c.body["studio"]).strip(), str(c.body["name"]).strip()
+    email, pw = str(c.body["email"]).strip().lower(), str(c.body["password"])
+    errs = {}
+    if not (1 <= len(studio) <= 120):
+        errs["studio"] = "Название студии от 1 до 120 символов"
+    if not (1 <= len(name) <= 80):
+        errs["name"] = "Имя от 1 до 80 символов"
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 200:
+        errs["email"] = "Введите почту, например name@mail.kz"
+    if len(pw) < 8:
+        errs["password"] = "Пароль — минимум 8 символов"
+    if errs:
+        raise ApiError(422, "validation", "Проверьте выделенные поля", errs)
+    _throttle(f"reg|{c.ip}", limit=10, window=3600)
+    if await repo.auth_by_email(c.s, email):
+        raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
+    h = await asyncio.to_thread(hash_password, pw)
+    r = await repo.register_studio(c.s, studio, email, name, h)
+    u = {"id": r["user_id"], "tenant_id": r["tenant_id"], "name": name, "role": "manager", "email": email}
+    return 201, _login_result(c, u, studio, False)
+
+
+@route("GET", "/api/me", roles=ANY)
+async def me(c: Ctx):
+    t = await repo.tenant_info(c.s, c.tid)
+    return {"user": {k: c.user[k] for k in ("id", "name", "role", "email")}, "tenant": {"name": t["name"], "is_demo": t["is_demo"]}}
+
+
+# ---------------- заказы ----------------
+@route("GET", "/api/orders", roles=ANY)
+async def orders_list(c: Ctx):
+    q = c.query
+    d = q.get("date", "today")
+    today = c.today
+    date_val, overdue = None, False
+    if d == "today":
+        date_val, overdue = today.isoformat(), True
+    elif d == "tomorrow":
+        date_val = (today + timedelta(days=1)).isoformat()
+    elif d != "all":
+        if not rules.parse_date(d):
+            raise ApiError(422, "validation", "Неверная дата", {"date": "Формат ГГГГ-ММ-ДД"})
+        date_val = d
+    channel = q.get("channel") or None
+    if channel and channel not in rules.CHANNELS:
+        raise ApiError(422, "validation", "Неизвестный канал", {"channel": "?"})
+    rows = await repo.list_orders(c.s, date=date_val, overdue_before=overdue, q=(q.get("q") or "").strip()[:100] or None,
+                                  channel=channel, status=q.get("status") or None, changed=q.get("changed") == "1",
+                                  florist=c.user["role"] == "florist")
+    out = []
+    for o in rows:
+        v = order_view(o, c.user["role"])
+        v["overdue"] = o["due_date"] < today.isoformat() and o["status"] in rules.OPEN_STATUSES
+        out.append(v)
+    return {"orders": out, "today": today.isoformat()}
+
+
+@route("POST", "/api/orders/parse", roles=MANAGER)
+async def orders_parse(c: Ctx):
+    text = str(c.body.get("message") or "")[:3000]
+    if not text.strip():
+        raise ApiError(422, "validation", "Вставьте сообщение клиента", {"message": "Пусто"})
+    res = rules.parse_message(text, c.today)
+    client = str(c.body.get("client") or "").strip()[:120]
+    if client:
+        res["fields"].setdefault("name", client)
+        res["tags"].setdefault("name", "chat")
+        res["missing"] = [k for k in res["missing"] if k != "name"]
+    # знакомый клиент по телефону — подставим имя и подскажем историю
+    ph = res["fields"].get("phone")
+    if ph:
+        found = await repo.list_clients(c.s, ph)
+        if found:
+            res["known_client"] = {"id": found[0]["id"], "name": found[0]["name"]}
+            if "name" not in res["fields"]:
+                res["fields"]["name"], res["tags"]["name"] = found[0]["name"], "check"
+                res["missing"] = [k for k in res["missing"] if k != "name"]
+    return res
+
+
+@route("POST", "/api/orders/check-duplicates", roles=MANAGER)
+async def orders_dups(c: Ctx):
+    clean, _ = rules.validate_order(c.body, c.today, require_all=False, allow_past=True)
+    if "due_date" not in clean:
+        return {"duplicates": []}
+    cur = await repo.open_orders_on(c.s, clean["due_date"])
+    skip = c.body.get("exclude_id")
+    dups = rules.find_duplicates({**c.body, **clean}, [o for o in cur if o["id"] != skip])
+    return {"duplicates": [{"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]}
+
+
+async def _send(c: Ctx, o: dict, text: str):
+    """Фиксирует, что флорист должен увидеть актуальную версию заказа o."""
+    new_status = "assembling" if o["status"] in ("new", "ready") else o["status"]
+    await repo.set_order(c.s, o["id"], status=new_status, sent_rev=o["rev"])
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "send", text, rev=o["rev"])
+
+
+@route("POST", "/api/orders", roles=MANAGER)
+async def orders_create(c: Ctx):
+    clean, errors = rules.validate_order(c.body, c.today)
+    if errors:
+        raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    if not c.body.get("confirm_duplicate"):
+        dups = rules.find_duplicates(clean, await repo.open_orders_on(c.s, clean["due_date"]))
+        if dups:
+            raise ApiError(409, "duplicate", "Похожий заказ уже есть", extra={"duplicates": [
+                {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
+    client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
+    oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id)
+    await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
+    o = await repo.get_order(c.s, oid)
+    if c.body.get("send"):
+        await _send(c, o, "Отправлен флористу")
+        o = await repo.get_order(c.s, oid)
+    return 201, {"order": order_view(o, "manager")}
+
+
+async def _load(c: Ctx, oid: str, lock=False) -> dict:
+    o = await repo.get_order(c.s, uuid_ok(oid), lock=lock)
+    if not o:
+        raise ApiError(404, "not_found", "Заказ не найден")
+    return o
+
+
+@route("GET", "/api/orders/{id}", roles=ANY)
+async def order_get(c: Ctx):
+    o = await _load(c, c.params["id"])
+    role = c.user["role"]
+    if role == "florist" and not (o["sent_rev"] > 0 and o["status"] in ("assembling", "ready")):
+        raise ApiError(404, "not_found", "Заказ не найден или ещё не передан на сборку")
+    events = await repo.order_events(c.s, o["id"])
+    unread, unsent = split_changes(events, o)
+    return {"order": order_view(o, role), "events": events_view(events, role),
+            "unread_changes": events_view(unread, role), "unsent_changes": unsent if role == "manager" else []}
+
+
+@route("PATCH", "/api/orders/{id}", roles=MANAGER)
+async def order_patch(c: Ctx):
+    o = await _load(c, c.params["id"], lock=True)
+    if o["status"] in ("done", "cancelled"):
+        raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя")
+    clean, errors = rules.validate_order(c.body, c.today, require_all=False, allow_past=True)
+    if "due_date" in clean and clean["due_date"] != o["due_date"] and rules.parse_date(clean["due_date"]) < c.today:
+        errors["due_date"] = "Дата уже прошла"
+    if errors:
+        raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    diff = rules.diff_order(o, clean)
+    if not diff:
+        return {"order": order_view(o, "manager"), "changed": False}
+    client_id = None
+    if "phone" in clean or "name" in clean:
+        client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
+    rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "edit", ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
+    notified = False
+    florist_relevant = any(d["field"] in rules.FLORIST_FIELDS for d in diff)
+    if c.body.get("notify") and o["sent_rev"] > 0 and o["status"] in ("assembling", "ready") and florist_relevant:
+        fresh = await repo.get_order(c.s, o["id"])
+        back = " Заказ возвращён на сборку." if o["status"] == "ready" else ""
+        await _send(c, fresh, "Изменения отправлены флористу." + back)
+        notified = True
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager"), "changed": True, "notified": notified}
+
+
+@route("POST", "/api/orders/{id}/send", roles=MANAGER)
+async def order_send(c: Ctx):
+    o = await _load(c, c.params["id"], lock=True)
+    if o["status"] in ("delivery", "done", "cancelled"):
+        raise ApiError(409, "closed", "Этот заказ уже нельзя отправить на сборку")
+    if o["status"] in ("assembling", "ready") and o["sent_rev"] >= o["rev"]:
+        raise ApiError(409, "nothing_to_send", "Флорист уже получил актуальную версию заказа")
+    text = "Отправлен флористу" if o["status"] == "new" else "Изменения отправлены флористу."
+    if o["status"] == "ready":
+        text += " Заказ возвращён на сборку."
+    await _send(c, o, text)
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
+
+
+@route("POST", "/api/orders/{id}/ack", roles=("florist",))
+async def order_ack(c: Ctx):
+    o = await _load(c, c.params["id"], lock=True)
+    if o["status"] != "assembling" or o["sent_rev"] == 0:
+        raise ApiError(409, "bad_state", "Заказ сейчас не на сборке")
+    if int(c.body.get("rev", -1)) != o["sent_rev"]:
+        raise ApiError(409, "stale", "Заказ только что изменили. Экран обновлён, прочитайте ещё раз.")
+    if o["ack_rev"] < o["sent_rev"]:
+        await repo.set_order(c.s, o["id"], ack_rev=o["sent_rev"])
+        await repo.add_event(c.s, c.tid, o["id"], c.user, "ack", "Флорист прочитал", rev=o["sent_rev"])
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "florist")}
+
+
+@route("POST", "/api/orders/{id}/complete", roles=("florist",))
+async def order_complete(c: Ctx):
+    o = await _load(c, c.params["id"], lock=True)
+    if o["status"] != "assembling":
+        raise ApiError(409, "bad_state", "Заказ сейчас не на сборке")
+    if int(c.body.get("rev", -1)) != o["sent_rev"]:
+        raise ApiError(409, "stale", "Заказ только что изменили. Экран обновлён, прочитайте ещё раз.")
+    if o["ack_rev"] < o["sent_rev"]:
+        raise ApiError(409, "unread", "Сначала нажмите «Прочитал» — в заказе есть изменения")
+    checklist = c.body.get("checklist")
+    if not isinstance(checklist, list) or len(checklist) != 4 or not all(x is True for x in checklist):
+        raise ApiError(422, "validation", "Отметьте все пункты проверки", {"checklist": "Нужно отметить 4 из 4"})
+    await repo.set_order(c.s, o["id"], status="ready")
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "complete", "Букет собран (проверка 4 из 4)", rev=o["sent_rev"])
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "florist")}
+
+
+_TRANS = {"new": {"cancelled"}, "assembling": {"cancelled"}, "ready": {"delivery", "done", "cancelled"},
+          "delivery": {"done", "cancelled"}, "cancelled": {"new"}}
+
+
+@route("POST", "/api/orders/{id}/status", roles=MANAGER)
+async def order_status(c: Ctx):
+    o = await _load(c, c.params["id"], lock=True)
+    new = c.body.get("status")
+    if new not in _TRANS.get(o["status"], set()):
+        raise ApiError(409, "bad_transition", f"Нельзя перевести из «{rules.STATUS_RU[o['status']]}» в «{rules.STATUS_RU.get(new, '?')}»")
+    extra = {"sent_rev": 0, "ack_rev": 0} if new == "new" else {}
+    await repo.set_order(c.s, o["id"], status=new, **extra)
+    reason = str(c.body.get("reason") or "").strip()[:200]
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "status", f"Статус: {rules.STATUS_RU[o['status']]} → {rules.STATUS_RU[new]}" + (f". {reason}" if reason else ""))
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
+
+
+@route("GET", "/api/events", roles=MANAGER)
+async def events_all(c: Ctx):
+    return {"events": await repo.recent_events(c.s, 100)}
+
+
+# ---------------- клиенты ----------------
+@route("GET", "/api/clients", roles=MANAGER)
+async def clients_list(c: Ctx):
+    return {"clients": await repo.list_clients(c.s, (c.query.get("q") or "").strip()[:100] or None)}
+
+
+@route("GET", "/api/clients/{id}", roles=MANAGER)
+async def client_get(c: Ctx):
+    cl = await repo.get_client(c.s, uuid_ok(c.params["id"]))
+    if not cl:
+        raise ApiError(404, "not_found", "Клиент не найден")
+    orders = [order_view(o, "manager") for o in await repo.client_orders(c.s, cl["id"])]
+    return {"client": cl, "orders": orders}
+
+
+@route("PATCH", "/api/clients/{id}", roles=MANAGER)
+async def client_patch(c: Ctx):
+    cl = await repo.get_client(c.s, uuid_ok(c.params["id"]))
+    if not cl:
+        raise ApiError(404, "not_found", "Клиент не найден")
+    note = str(c.body.get("note", cl["note"]))[:500]
+    bd = c.body.get("birthday", cl["birthday"]) or None
+    if bd and not rules.parse_date(bd):
+        raise ApiError(422, "validation", "Неверная дата", {"birthday": "Формат ГГГГ-ММ-ДД"})
+    return {"client": await repo.update_client(c.s, cl["id"], note, bd)}
+
+
+# ---------------- склад ----------------
+@route("GET", "/api/stock", roles=ANY)
+async def stock_list(c: Ctx):
+    return {"items": await repo.list_stock(c.s)}
+
+
+@route("POST", "/api/stock", roles=MANAGER)
+async def stock_add(c: Ctx):
+    need(c.body, "name")
+    name = str(c.body["name"]).strip()[:80]
+    try:
+        qty, mn = int(c.body.get("qty", 0)), int(c.body.get("min_qty", 0))
+        if qty < 0 or mn < 0 or qty > 1_000_000:
+            raise ValueError
+    except Exception:
+        raise ApiError(422, "validation", "Количество — целое число от 0", {"qty": "Введите целое число"})
+    unit = (str(c.body.get("unit") or "шт").strip() or "шт")[:10]
+    try:
+        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn)
+    except Conflict:
+        raise ApiError(409, "exists", "Такая позиция уже есть на складе", {"name": "Уже есть"})
+    return 201, {"item": item}
+
+
+def _qty(c: Ctx) -> int:
+    try:
+        q = int(c.body.get("qty"))
+        if q <= 0 or q > 100000:
+            raise ValueError
+        return q
+    except Exception:
+        raise ApiError(422, "validation", "Количество — целое число больше нуля", {"qty": "Введите число больше нуля"})
+
+
+@route("POST", "/api/stock/{id}/receive", roles=MANAGER)
+async def stock_receive(c: Ctx):
+    q = _qty(c)
+    row = await repo.stock_change(c.s, c.tid, c.user, uuid_ok(c.params["id"]), q, "receive", str(c.body.get("reason") or "Приход")[:100])
+    if not row:
+        raise ApiError(404, "not_found", "Позиция не найдена")
+    return {"item": row}
+
+
+@route("POST", "/api/stock/{id}/writeoff", roles=ANY)
+async def stock_writeoff(c: Ctx):
+    q = _qty(c)
+    reason = str(c.body.get("reason") or "").strip()[:100]
+    if not reason:
+        raise ApiError(422, "validation", "Укажите причину списания", {"reason": "Обязательное поле"})
+    item = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
+    if not item:
+        raise ApiError(404, "not_found", "Позиция не найдена")
+    row = await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", reason)
+    if not row:
+        raise ApiError(409, "insufficient", f"На складе только {item['qty']}, списать {q} нельзя")
+    return {"item": row}
+
+
+@route("GET", "/api/stock/moves", roles=ANY)
+async def stock_moves(c: Ctx):
+    return {"moves": await repo.stock_moves(c.s, 80)}
+
+
+# ---------------- команда ----------------
+@route("GET", "/api/team", roles=MANAGER)
+async def team_list(c: Ctx):
+    return {"users": await repo.list_team(c.s)}
+
+
+@route("POST", "/api/team", roles=MANAGER)
+async def team_add(c: Ctx):
+    need(c.body, "name", "email", "password")
+    name, email, pw = str(c.body["name"]).strip(), str(c.body["email"]).strip().lower(), str(c.body["password"])
+    role = c.body.get("role", "florist")
+    errs = {}
+    if role not in ("manager", "florist"):
+        errs["role"] = "Роль: manager или florist"
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 200:
+        errs["email"] = "Введите почту, например name@mail.kz"
+    if len(pw) < 8:
+        errs["password"] = "Пароль — минимум 8 символов"
+    if not (1 <= len(name) <= 80):
+        errs["name"] = "Имя от 1 до 80 символов"
+    if errs:
+        raise ApiError(422, "validation", "Проверьте выделенные поля", errs)
+    if await repo.auth_by_email(c.s, email):
+        raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
+    h = await asyncio.to_thread(hash_password, pw)
+    return 201, {"user": await repo.add_user(c.s, c.tid, email, name, role, h)}
+
+
+@route("POST", "/api/team/{id}/active", roles=MANAGER)
+async def team_active(c: Ctx):
+    uid = uuid_ok(c.params["id"])
+    if uid == c.user["id"]:
+        raise ApiError(409, "self", "Нельзя отключить самого себя")
+    row = await repo.set_user_active(c.s, uid, bool(c.body.get("active")))
+    if not row:
+        raise ApiError(404, "not_found", "Сотрудник не найден")
+    return {"user": row}

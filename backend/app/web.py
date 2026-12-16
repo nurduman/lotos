@@ -1,0 +1,118 @@
+"""HTTP-слой на Starlette (на нём построен FastAPI): маршруты, авторизация, ошибки, статика."""
+import contextlib
+import json
+import logging
+import mimetypes
+import os
+import time
+
+from starlette.applications import Starlette
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route as SRoute
+
+from . import repo
+from .config import Settings
+from .db import Database
+from .errors import ApiError, Conflict, DbUnavailable
+from .handlers import ROUTES, Ctx
+from .security import read_token
+
+log = logging.getLogger("crm")
+
+
+def _err(status: int, code: str, message: str, fields=None, extra=None) -> JSONResponse:
+    body = {"error": {"code": code, "message": message, "fields": fields or {}, **(extra or {})}}
+    return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _make_endpoint(r, db: Database, settings: Settings):
+    async def endpoint(request: Request):
+        t0 = time.perf_counter()
+        try:
+            claims = None
+            if r.auth:
+                h = request.headers.get("authorization", "")
+                claims = read_token(settings.jwt_secret, h[7:]) if h.lower().startswith("bearer ") else None
+                if not claims:
+                    return _err(401, "unauthorized", "Войдите заново")
+            body = {}
+            if request.method in ("POST", "PATCH", "PUT"):
+                raw = await request.body()
+                if len(raw) > 20_000:
+                    return _err(413, "too_large", "Слишком большой запрос")
+                if raw:
+                    try:
+                        body = json.loads(raw)
+                    except Exception:
+                        return _err(400, "bad_json", "Не удалось прочитать запрос")
+                    if not isinstance(body, dict):
+                        return _err(400, "bad_json", "Не удалось прочитать запрос")
+            ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()) or (request.client.host if request.client else "")
+            async with db.session(claims["tid"] if claims else None) as s:
+                user = None
+                if claims:
+                    u = await repo.current_user(s, claims["sub"])
+                    if not u or not u["active"]:
+                        return _err(401, "unauthorized", "Войдите заново")
+                    if r.roles and u["role"] not in r.roles:
+                        return _err(403, "forbidden", "Это действие недоступно для вашей роли")
+                    user = u
+                ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip)
+                res = await r.fn(ctx)
+            status, data = res if isinstance(res, tuple) else (200, res)
+            resp = JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
+            resp.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - t0) * 1000:.0f}"
+            return resp
+        except ApiError as e:
+            return _err(e.status, e.code, e.message, e.fields, e.extra)
+        except Conflict:
+            return _err(409, "conflict", "Не удалось сохранить: данные конфликтуют. Обновите страницу и повторите.")
+        except DbUnavailable as e:
+            log.error("db unavailable: %s", e)
+            return _err(503, "db_unavailable", "Сервис временно недоступен. Подождите несколько секунд и повторите.")
+        except Exception:
+            log.exception("unhandled error in %s %s", r.method, r.path)
+            return _err(500, "internal", "Что-то пошло не так. Мы уже знаем, попробуйте ещё раз.")
+    return endpoint
+
+
+def build_app(db: Database, settings: Settings) -> Starlette:
+    routes = [SRoute(r.path, _make_endpoint(r, db, settings), methods=[r.method]) for r in ROUTES]
+    static_root = os.path.realpath(settings.static_dir)
+
+    async def api_not_found(request: Request):
+        return _err(404, "not_found", "Такого метода нет")
+
+    async def static(request: Request):
+        rel = request.path_params.get("path", "") or "index.html"
+        full = os.path.realpath(os.path.join(static_root, rel))
+        if not full.startswith(static_root + os.sep) or not os.path.isfile(full):
+            full = os.path.join(static_root, "index.html")  # SPA: неизвестный путь отдаёт приложение
+            if not os.path.isfile(full):
+                return Response("frontend не найден", status_code=404)
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        cache = "no-cache" if full.endswith(".html") else "public, max-age=300"
+        return FileResponse(full, media_type=ctype, headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})
+
+    routes += [SRoute("/api/{rest:path}", api_not_found, methods=["GET", "POST", "PATCH", "PUT", "DELETE"]),
+               SRoute("/", static), SRoute("/{path:path}", static)]
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        if settings.demo_mode:
+            try:  # прогреваем демо-данные, чтобы первый тестировщик не ждал
+                from .seed import ensure_demo
+                from datetime import datetime, timedelta, timezone
+                today = datetime.now(timezone(timedelta(hours=settings.tz_offset_hours))).date()
+                async with db.session(None) as s:
+                    await ensure_demo(s, settings, today)
+            except Exception:
+                log.exception("не удалось подготовить демо-данные при старте")
+        yield
+        await db.close()
+
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+    return app

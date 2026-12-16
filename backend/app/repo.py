@@ -1,0 +1,197 @@
+"""SQL-запросы. Все функции получают Session, уже привязанную к студии (RLS)."""
+from .domain.rules import OPEN_STATUSES
+
+ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
+  to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
+  o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
+  (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits"""
+
+
+async def current_user(s, user_id):
+    return await s.one("SELECT id, tenant_id, email, name, role, active FROM users WHERE id = CAST(:i AS uuid)", {"i": user_id})
+
+
+async def tenant_info(s, tid):
+    return await s.one("SELECT id, name, is_demo FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+
+
+async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None, status=None, changed=False, florist=False):
+    where, p = ["TRUE"], {}
+    if date:
+        if overdue_before:
+            where.append("(o.due_date = CAST(:d AS text)::date OR (o.due_date < CAST(:d AS text)::date AND o.status IN ('new','assembling','ready','delivery')))")
+        else:
+            where.append("o.due_date = CAST(:d AS text)::date")
+        p["d"] = date
+    if q:
+        where.append("(position(lower(CAST(:q AS text)) in lower(o.name)) > 0 OR position(lower(CAST(:q AS text)) in lower(o.addr)) > 0 "
+                     "OR position(lower(CAST(:q AS text)) in lower(o.items)) > 0 OR position(CAST(:q AS text) in o.phone) > 0 "
+                     "OR CAST(o.number AS text) = CAST(:q AS text))")
+        p["q"] = q
+    if channel:
+        where.append("o.channel = CAST(:ch AS text)")
+        p["ch"] = channel
+    if status:
+        where.append("o.status = CAST(:st AS text)")
+        p["st"] = status
+    if changed:
+        where.append("(SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit') > 0")
+    if florist:
+        where.append("o.sent_rev > 0 AND o.status IN ('assembling','ready')")
+    return await s.fetch(f"SELECT {ORDER_COLS} FROM orders o WHERE {' AND '.join(where)} ORDER BY o.due_date, o.due_time, o.number LIMIT 500", p)
+
+
+async def get_order(s, oid, lock=False):
+    return await s.one(f"SELECT {ORDER_COLS} FROM orders o WHERE o.id = CAST(:i AS uuid)" + (" FOR UPDATE OF o" if lock else ""), {"i": oid})
+
+
+async def order_events(s, oid):
+    return await s.fetch("SELECT id, at, actor_name, kind, rev, text, changes FROM order_events WHERE order_id = CAST(:i AS uuid) ORDER BY at, id", {"i": oid})
+
+
+async def recent_events(s, limit=100):
+    return await s.fetch(
+        "SELECT e.id, e.at, e.actor_name, e.kind, e.text, e.changes, e.order_id, o.number "
+        "FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id ORDER BY e.at DESC, e.id DESC LIMIT CAST(:l AS int)",
+        {"l": limit})
+
+
+async def add_event(s, tid, oid, user, kind, text="", changes=None, rev=None):
+    await s.run(
+        "INSERT INTO order_events (tenant_id, order_id, actor_id, actor_name, kind, rev, text, changes) "
+        "VALUES (CAST(:t AS uuid), CAST(:o AS uuid), CAST(:a AS uuid), :an, :k, CAST(:r AS text)::int, :x, CAST(:c AS text)::jsonb)",
+        {"t": tid, "o": oid, "a": user["id"] if user else None, "an": user["name"] if user else "Система", "k": kind, "r": rev, "x": text, "c": changes or []})
+
+
+async def upsert_client(s, tid, name, phone):
+    row = await s.one(
+        "INSERT INTO clients (tenant_id, name, phone) VALUES (CAST(:t AS uuid), :n, :p) "
+        "ON CONFLICT (tenant_id, phone) WHERE phone <> '' DO UPDATE SET phone = clients.phone RETURNING id",
+        {"t": tid, "n": name, "p": phone})
+    return row["id"]
+
+
+async def next_number(s, tid):
+    row = await s.one("UPDATE tenants SET next_order = next_order + 1 WHERE id = CAST(:t AS uuid) RETURNING next_order - 1 AS n", {"t": tid})
+    return row["n"]
+
+
+async def insert_order(s, tid, user, f, client_id):
+    n = await next_number(s, tid)
+    row = await s.one(
+        "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by) "
+        "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid)) "
+        "RETURNING id",
+        {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
+         "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
+         "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"]})
+    return row["id"]
+
+
+async def update_order_fields(s, oid, f, client_id):
+    sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
+    cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
+            "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int"}
+    for k, typ in cols.items():
+        if k in f:
+            sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
+            p[k] = f[k]
+    if client_id:
+        sets.append("client_id = CAST(:cid AS uuid)")
+        p["cid"] = client_id
+    row = await s.one(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid) RETURNING rev", p)
+    return row["rev"]
+
+
+async def set_order(s, oid, **cols):
+    sets, p = ["updated_at = now()"], {"i": oid}
+    for k, v in cols.items():
+        t = "int" if k in ("sent_rev", "ack_rev") else "text"
+        sets.append(f"{k} = CAST(:{k} AS text)::{t}")
+        p[k] = v
+    await s.run(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid)", p)
+
+
+async def open_orders_on(s, date):
+    return await s.fetch(f"SELECT {ORDER_COLS} FROM orders o WHERE o.due_date = CAST(:d AS text)::date AND o.status IN {OPEN_STATUSES!r}", {"d": date})
+
+
+# ---------- клиенты ----------
+async def list_clients(s, q=None):
+    return await s.fetch(
+        "SELECT c.id, c.name, c.phone, c.note, c.birthday, "
+        "(SELECT count(*) FROM orders o WHERE o.tenant_id = c.tenant_id AND o.client_id = c.id)::int AS orders_count, "
+        "(SELECT coalesce(sum(o.price), 0) FROM orders o WHERE o.tenant_id = c.tenant_id AND o.client_id = c.id AND o.status <> 'cancelled')::int AS total, "
+        "(SELECT max(o.due_date) FROM orders o WHERE o.tenant_id = c.tenant_id AND o.client_id = c.id) AS last_order "
+        "FROM clients c WHERE (CAST(:q AS text) IS NULL OR position(lower(CAST(:q AS text)) in lower(c.name)) > 0 OR position(CAST(:q AS text) in c.phone) > 0) "
+        "ORDER BY last_order DESC NULLS LAST, c.name LIMIT 300", {"q": q})
+
+
+async def get_client(s, cid):
+    return await s.one("SELECT id, name, phone, note, birthday FROM clients WHERE id = CAST(:i AS uuid)", {"i": cid})
+
+
+async def client_orders(s, cid):
+    return await s.fetch(f"SELECT {ORDER_COLS} FROM orders o WHERE o.client_id = CAST(:i AS uuid) ORDER BY o.due_date DESC, o.due_time DESC LIMIT 100", {"i": cid})
+
+
+async def update_client(s, cid, note, birthday):
+    return await s.one("UPDATE clients SET note = :n, birthday = CAST(:b AS text)::date WHERE id = CAST(:i AS uuid) RETURNING id, name, phone, note, birthday",
+                       {"i": cid, "n": note, "b": birthday})
+
+
+# ---------- склад ----------
+async def list_stock(s):
+    return await s.fetch("SELECT id, name, unit, qty, min_qty, (qty <= min_qty) AS low FROM stock_items ORDER BY low DESC, name")
+
+
+async def add_stock_item(s, tid, name, unit, qty, min_qty):
+    return await s.one("INSERT INTO stock_items (tenant_id, name, unit, qty, min_qty) VALUES (CAST(:t AS uuid), :n, :u, CAST(:q AS text)::int, CAST(:m AS text)::int) "
+                       "RETURNING id, name, unit, qty, min_qty, (qty <= min_qty) AS low", {"t": tid, "n": name, "u": unit, "q": qty, "m": min_qty})
+
+
+async def stock_change(s, tid, user, item_id, delta, kind, reason):
+    row = await s.one("UPDATE stock_items SET qty = qty + CAST(:d AS text)::int WHERE id = CAST(:i AS uuid) AND qty + CAST(:d AS text)::int >= 0 "
+                      "RETURNING id, name, unit, qty, min_qty, (qty <= min_qty) AS low", {"i": item_id, "d": delta})
+    if row:
+        await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name) "
+                    "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an)",
+                    {"t": tid, "i": item_id, "d": delta, "k": kind, "r": reason, "a": user["id"], "an": user["name"]})
+    return row
+
+
+async def stock_item(s, item_id):
+    return await s.one("SELECT id, name, qty FROM stock_items WHERE id = CAST(:i AS uuid)", {"i": item_id})
+
+
+async def stock_moves(s, limit=80):
+    return await s.fetch("SELECT m.id, m.at, m.delta, m.kind, m.reason, m.actor_name, i.name AS item, i.unit "
+                         "FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id ORDER BY m.at DESC, m.id DESC LIMIT CAST(:l AS int)", {"l": limit})
+
+
+# ---------- команда ----------
+async def list_team(s):
+    return await s.fetch("SELECT id, name, email, role, active FROM users ORDER BY role, name")
+
+
+async def add_user(s, tid, email, name, role, pw_hash):
+    return await s.one("INSERT INTO users (tenant_id, email, name, role, pw_hash) VALUES (CAST(:t AS uuid), lower(:e), :n, :r, :h) RETURNING id, name, email, role, active",
+                       {"t": tid, "e": email, "n": name, "r": role, "h": pw_hash})
+
+
+async def set_user_active(s, uid, active):
+    return await s.one("UPDATE users SET active = CAST(:a AS text)::boolean WHERE id = CAST(:i AS uuid) RETURNING id, name, email, role, active", {"i": uid, "a": active})
+
+
+# ---------- без tenant-контекста ----------
+async def auth_by_email(s, email):
+    return await s.one("SELECT * FROM auth_user_by_email(:e)", {"e": email})
+
+
+async def auth_demo(s, role):
+    return await s.one("SELECT * FROM auth_demo_user(:r)", {"r": role})
+
+
+async def register_studio(s, studio, email, name, pw_hash, demo=False):
+    return await s.one("SELECT * FROM register_studio(CAST(:s AS text), CAST(:e AS text), CAST(:n AS text), CAST(:h AS text), CAST(:d AS text)::boolean)",
+                       {"s": studio, "e": email, "n": name, "h": pw_hash, "d": demo})

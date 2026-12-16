@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: crm_owner
+      POSTGRES_PASSWORD: owner_pw_change_me
+      POSTGRES_DB: crm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/sql/000_roles.sql:/docker-entrypoint-initdb.d/000_roles.sql:ro
+      - ./deploy/001_app_password.sql:/docker-entrypoint-initdb.d/001_app_password.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm_owner -d crm"]
+      interval: 3s
+      retries: 20
+  app:
+    build: { context: ., dockerfile: Dockerfile }
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      MIGRATE_DATABASE_URL: postgresql://crm_owner:owner_pw_change_me@db:5432/crm
+      DATABASE_URL: postgresql+asyncpg://crm_app:app_pw_change_me@db:5432/crm
+      JWT_SECRET: change-me-to-a-long-random-string-123456
+      DEMO_MODE: "true"
+    ports: ["8000:8000"]
+volumes:
+  pgdata:

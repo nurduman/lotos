@@ -1,0 +1,625 @@
+'use strict';
+/* Лотос CRM — фронтенд без сборки. Все данные приходят из /api, ничего не хранится в браузере кроме токена. */
+const S = { token: null, user: null, tenant: null, cfg: null, nav: 0, pollTimer: null, prefill: null, board: { date: 'today', q: '', channel: '', changed: false } };
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
+};
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'stock', 'log', 'team', 'more'];
+const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
+const home = () => (S.user?.role === 'florist' ? 'assembly' : 'board');
+
+/* ---------- иконки ---------- */
+const IC = {
+  orders: '<path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/>', plus: '<path d="M12 5v14M5 12h14" stroke-linecap="round"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.5a3.5 3.5 0 010 7M18 14.8c2 .6 3.2 2.2 3.5 5.2" stroke-linecap="round"/>',
+  box: '<path d="M3 8l9-5 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8" stroke-linejoin="round"/>', log: '<path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4" stroke-linecap="round"/>',
+  team: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3.2-6 7-6s6.5 2 7 6" stroke-linecap="round"/>', more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  flower: '<circle cx="12" cy="9" r="3"/><path d="M12 12v9M12 17c-4 0-6-2-6.5-5 3.5 0 6 1.5 6.5 5zM12 17c4 0 6-2 6.5-5-3.5 0-6 1.5-6.5 5z" stroke-linecap="round"/>',
+};
+const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">${IC[n]}</svg>`;
+const LOGO = `<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#2d6a50"/><circle cx="32" cy="28" r="9" fill="#f6c9c2"/><circle cx="32" cy="28" r="4" fill="#e0675b"/><path d="M32 37v14M32 45c-6 0-9-3-10-7 5 0 9 2 10 7zM32 45c6 0 9-3 10-7-5 0-9 2-10 7z" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/></svg>`;
+
+/* ---------- форматирование ---------- */
+const TZ = 'Asia/Almaty';
+const fmtPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 11 ? `+${d[0]} ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7, 9)} ${d.slice(9)}` : p || ''; };
+const money = n => `${Number(n || 0).toLocaleString('ru-RU')} ₸`;
+function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function fmtDay(iso, today = S.today) {
+  if (!iso) return '';
+  if (iso === today) return 'Сегодня';
+  if (iso === addDays(today, 1)) return 'Завтра';
+  if (iso === addDays(today, -1)) return 'Вчера';
+  return new Date(iso + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+function fmtWhen(ts) {
+  const d = new Date(ts);
+  if (isNaN(d)) return '';
+  const day = d.toLocaleDateString('sv-SE', { timeZone: TZ });
+  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+  return day === S.today ? time : `${fmtDay(day)}, ${time}`;
+}
+const STATUS = { new: 'Принят', assembling: 'Сборка', ready: 'Собран', delivery: 'Доставка', done: 'Выполнен', cancelled: 'Отменён' };
+const statusBadge = s => `<span class="badge b-${s}">${STATUS[s] || s}</span>`;
+const FIELD_RU = { name: 'Клиент', phone: 'Телефон', addr: 'Адрес', due_date: 'Дата', due_time: 'Время', items: 'Состав', pack: 'Упаковка', card: 'Открытка', comment: 'Комментарий', channel: 'Канал', pay: 'Оплата', price: 'Сумма' };
+function changeVal(f, v) { if (v === '' || v == null) return '—'; if (f === 'phone') return fmtPhone(v); if (f === 'due_date') return fmtDay(v); if (f === 'price') return money(v); return v; }
+const diffHtml = changes => `<ul class="diff">${changes.map(c => `<li><b>${esc(c.label)}:</b> <s>${esc(changeVal(c.field, c.was))}</s> → <b>${esc(changeVal(c.field, c.now))}</b></li>`).join('')}</ul>`;
+
+/* ---------- уведомления и окна ---------- */
+function toast(msg, kind = '', ms = 4200) {
+  const t = document.createElement('div');
+  t.className = `toast ${kind}`; t.textContent = msg; t.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+  t.onclick = () => t.remove();
+  const box = $('#toasts'); box.appendChild(t);
+  while (box.children.length > 2) box.firstChild.remove();
+  setTimeout(() => t.remove(), Math.min(ms, 3800));
+}
+function modal({ title, body, actions = [], onOpen }) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal"><h2>${esc(title)}</h2><div id="m-body">${body}</div><div class="row wrap" style="margin-top:16px;justify-content:flex-end" id="m-actions"></div></div></div>`;
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  $('.modal-bg', root).addEventListener('mousedown', e => { if (e.target.classList.contains('modal-bg')) close(); });
+  actions.forEach(a => {
+    const b = document.createElement('button');
+    b.className = `btn ${a.cls || ''}`; b.textContent = a.label;
+    b.onclick = async () => { b.disabled = true; try { const keep = await a.onClick?.(close); if (keep !== false && !a.stay) close(); } finally { b.disabled = false; } };
+    $('#m-actions', root).appendChild(b);
+  });
+  onOpen?.(root);
+  const f = $('input,select,textarea,button.btn', $('#m-body', root)) || $('button', root); f?.focus();
+  return close;
+}
+
+/* ---------- API ---------- */
+class ApiErr extends Error { constructor(status, e) { super(e?.message || 'Ошибка'); this.status = status; this.code = e?.code; this.fields = e?.fields || {}; this.data = e || {}; } }
+function setOffline(v) { $('#offline').hidden = !v; }
+async function api(method, path, body, { timeout = 12000, retry = true } = {}) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const r = await fetch('/api' + path, {
+      method, signal: ctl.signal, cache: 'no-store',
+      headers: { ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    let data = null;
+    try { data = await r.json(); } catch { /* не JSON */ }
+    setOffline(false);
+    if (r.status === 401 && S.token && !path.startsWith('/auth/')) { logout(true); throw new ApiErr(401, { message: 'Сессия закончилась. Войдите заново.' }); }
+    if (!r.ok) throw new ApiErr(r.status, data?.error || { message: `Ошибка сервера (${r.status})` });
+    return data;
+  } catch (e) {
+    if (e instanceof ApiErr) throw e;
+    if (retry && method === 'GET') { await sleep(700); return api(method, path, body, { timeout, retry: false }); }
+    setOffline(true);
+    throw new ApiErr(0, { code: 'network', message: e.name === 'AbortError' ? 'Сервер отвечает слишком долго. Проверьте интернет и повторите.' : 'Нет связи с сервером. Проверьте интернет и повторите.' });
+  } finally { clearTimeout(timer); }
+}
+const errMsg = e => (e instanceof ApiErr ? e.message : 'Что-то пошло не так. Попробуйте ещё раз.');
+
+/* ---------- сессия ---------- */
+function setSession(res) {
+  S.token = res.token; S.user = res.user; S.tenant = res.tenant;
+  store.set('crm_token', res.token);
+}
+function logout(expired = false) {
+  S.token = S.user = S.tenant = null; store.set('crm_token', null); stopPoll();
+  $('#app').innerHTML = '';
+  if (expired) toast('Сессия закончилась. Войдите заново.', 'bad');
+  go('login', null, true);
+}
+
+/* ---------- опрос обновлений ---------- */
+function stopPoll() { clearInterval(S.pollTimer); S.pollTimer = null; }
+function startPoll(fn, every = 10000) {
+  stopPoll();
+  const tick = () => { if (!document.hidden && !S.busy) fn().catch(() => {}); };
+  S.pollTimer = setInterval(tick, every);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.pollFn) S.pollFn().catch(() => {}); });
+
+/* ---------- каркас ---------- */
+const NAV = {
+  manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
+  florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
+};
+const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']] };
+function renderShell(active) {
+  const role = S.user.role;
+  if ($('#view') && $('.shell')?.dataset.role === role + S.user.id) { setActive(active); return; }
+  const link = ([k, l, i]) => `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
+  $('#app').innerHTML = `<div class="shell" data-role="${role + S.user.id}">
+    <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
+      <nav class="nav" aria-label="Разделы">${NAV[role].map(link).join('')}</nav>
+      <div class="me"><b>${esc(S.user.name)}</b><span>${role === 'manager' ? 'Менеджер' : 'Флорист'} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
+    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><button id="logout2" aria-label="Выйти">Выйти</button></div>
+      <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков. Можно смело пробовать всё.</div>' : ''}<div id="view"></div></main>
+      <nav class="tabbar nav" aria-label="Разделы">${TABS[role].map(link).join('')}</nav></div></div>`;
+  $('#logout1').onclick = $('#logout2').onclick = () => logout();
+  setActive(active);
+}
+function setActive(k) {
+  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === k || (k === 'order' && a.dataset.nav === 'board') || (k === 'client' && a.dataset.nav === 'clients') || (k === 'work' && a.dataset.nav === 'assembly')));
+}
+function setCount(k, n) { $$(`[data-count="${k}"]`).forEach(e => { e.textContent = n; e.classList.toggle('hide', !n); }); }
+const view = () => $('#view');
+function pageHead(title, sub = '', actions = '') { return `<div class="top"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ''}</div><div class="row wrap">${actions}</div></div>`; }
+const skeleton = n => Array.from({ length: n }, () => '<div class="skel"></div>').join('');
+function showError(e, retry) {
+  view().innerHTML = `<div class="errbox"><b>${esc(errMsg(e))}</b><p class="muted small">Данные не потеряны.</p><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div>`;
+  $('#retry').onclick = retry;
+}
+
+/* ---------- маршрутизация ---------- */
+function go(name, arg, replace) {
+  const h = '#' + name + (arg ? '/' + arg : '');
+  if (replace) history.replaceState(null, '', h); else if (location.hash !== h) { location.hash = h; return; }
+  route();
+}
+const pages = {};
+async function route() {
+  const my = ++S.nav; stopPoll(); S.pollFn = null;
+  const [name, arg] = location.hash.slice(1).split('/');
+  $('#modal-root').innerHTML = '';
+  if (!S.token) { if (name !== 'login') return go('login', null, true); return pages.login(); }
+  if (name === 'login' || !name) return go(home(), null, true);
+  const allowed = S.user.role === 'manager' ? MANAGER_PAGES : FLORIST_PAGES;
+  if (!allowed.includes(name)) { if (pages[name]) toast('Этот раздел недоступен для вашей роли', 'bad'); return go(home(), null, true); }
+  renderShell(name);
+  window.scrollTo(0, 0);
+  view().onclick = null; S.busy = false;
+  view().innerHTML = skeleton(3);
+  try { await pages[name](arg, my); } catch (e) { if (my === S.nav) showError(e, route); }
+}
+window.addEventListener('hashchange', route);
+const stale = my => my !== S.nav;
+
+/* ---------- вспомогательное для форм ---------- */
+function fieldErrors(root, fields = {}) {
+  $$('.fld.err', root).forEach(f => { f.classList.remove('err'); $('.errtxt', f)?.remove(); });
+  let first = null;
+  for (const [k, msg] of Object.entries(fields)) {
+    const w = $(`[data-fld="${k}"]`, root);
+    if (!w) continue;
+    w.classList.add('err');
+    const p = document.createElement('div'); p.className = 'errtxt'; p.textContent = msg; w.appendChild(p);
+    first = first || w;
+  }
+  first?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  $('input,select,textarea', first || document.body)?.focus({ preventScroll: true });
+}
+function busy(btn, on, label) {
+  if (!btn) return;
+  if (on) { btn.dataset.label = btn.innerHTML; btn.disabled = true; btn.innerHTML = `<span class="spinner spin"></span>${label ? ' ' + esc(label) : ''}`; }
+  else { btn.disabled = false; if (btn.dataset.label) btn.innerHTML = btn.dataset.label; }
+}
+function maskPhone(input) {
+  input.addEventListener('input', () => {
+    let d = input.value.replace(/\D/g, '');
+    if (d.startsWith('8')) d = '7' + d.slice(1);
+    if (!d.startsWith('7') && d.length) d = '7' + d;
+    d = d.slice(0, 11);
+    const p = [d.slice(0, 1), d.slice(1, 4), d.slice(4, 7), d.slice(7, 9), d.slice(9, 11)].filter(Boolean);
+    input.value = d ? '+' + p[0] + (p[1] ? ' ' + p.slice(1).join(' ') : '') : '';
+  });
+}
+const PACKS = ['Крафт', 'Белая', 'Цветная', 'Коробка', 'Без упаковки'];
+const FIELDS = [
+  { k: 'name', label: 'Клиент', ph: 'Имя клиента', req: 1 },
+  { k: 'phone', label: 'Телефон', ph: '+7 700 000 00 00', req: 1, type: 'tel' },
+  { k: 'addr', label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
+  { k: 'due_date', label: 'Дата', req: 1, type: 'date' },
+  { k: 'due_time', label: 'Время', req: 1, type: 'time' },
+  { k: 'items', label: 'Состав букета', ph: 'Розы красные, 15 шт.', req: 1, full: 1, area: 1 },
+  { k: 'pack', label: 'Упаковка', ph: 'Крафт', list: 'packs' },
+  { k: 'price', label: 'Сумма, ₸', ph: '0', type: 'number' },
+  { k: 'card', label: 'Текст открытки', ph: 'С днём рождения!', full: 1 },
+  { k: 'comment', label: 'Комментарий', ph: 'Домофон, этаж, позвонить заранее', full: 1 },
+  { k: 'pay', label: 'Оплата', select: 'pays' },
+];
+function fieldHtml(f, v = '') {
+  const id = 'f-' + f.k;
+  let input;
+  if (f.select) input = `<select id="${id}" data-f="${f.k}">${(S.cfg.pays).map(p => `<option ${p === (v || 'Не оплачено') ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`;
+  else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="2" placeholder="${esc(f.ph || '')}">${esc(v)}</textarea>`;
+  else input = `<input id="${id}" data-f="${f.k}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.list ? `list="${f.list}"` : ''} ${f.type === 'date' ? `min="${S.today}"` : ''} ${f.type === 'number' ? 'min="0" step="500" inputmode="numeric"' : ''} autocomplete="off" ${f.k === 'phone' ? 'inputmode="tel"' : ''}>`;
+  return `<div class="fld" data-fld="${f.k}" style="${f.full ? 'grid-column:1/-1' : ''}"><label for="${id}">${esc(f.label)}${f.req ? ' *' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button></div>' : ''}</div>`;
+}
+const collect = root => Object.fromEntries($$('[data-f]', root).map(e => [e.dataset.f, e.value.trim()]));
+function bindDays(root) {
+  $$('[data-day]', root).forEach(b => b.onclick = () => { const i = $('#f-due_date', root); i.value = addDays(S.today, +b.dataset.day); i.dispatchEvent(new Event('input', { bubbles: true })); });
+  const ph = $('#f-phone', root); if (ph) maskPhone(ph);
+}
+function dupBanner(root, dups) {
+  const box = $('#dup', root);
+  if (!box) return;
+  box.innerHTML = dups.length ? `<div class="alert warn"><b>Похожий заказ уже есть</b>${dups.map(d => `<a href="#order/${d.id}" target="_blank" rel="noopener">№${d.number} · ${esc(d.name)} · ${d.due_time}</a>`).join('<br>')}<div class="small" style="margin-top:4px">Если это тот же заказ, не создавайте второй: откройте существующий и поправьте его.</div></div>` : '';
+}
+function watchDuplicates(root, excludeId) {
+  let timer, seq = 0;
+  const check = async () => {
+    const v = collect(root); const my = ++seq;
+    if (!v.due_date || !v.due_time || (!v.addr && v.phone.replace(/\D/g, '').length < 11)) return dupBanner(root, []);
+    try { const r = await api('POST', '/orders/check-duplicates', { ...v, exclude_id: excludeId }, { retry: false }); if (my === seq) dupBanner(root, r.duplicates); } catch { /* подсказка необязательна */ }
+  };
+  root.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(check, 600); });
+  return check;
+}
+
+/* ---------- вход ---------- */
+pages.login = async () => {
+  if (!S.cfg) { try { S.cfg = await api('GET', '/config'); } catch { /* покажем форму, повторим позже */ } }
+  let mode = 'login';
+  const draw = () => {
+    $('#app').innerHTML = `<div class="login"><div class="box"><div class="card">
+      <div class="logo-big">${LOGO}</div><h1>Лотос CRM</h1><p class="lead">Заказы, сборка букетов, клиенты и склад цветочной студии</p>
+      ${S.cfg?.demo !== false ? `<div class="stack"><p class="small muted" style="text-align:center">Попробовать без регистрации. Данные демо-студии общие для всех тестировщиков.</p>
+        <button class="btn pri big" id="d-manager">Войти как менеджер</button><button class="btn big" id="d-florist">Войти как флорист</button></div><div class="sep">или</div>` : ''}
+      <form id="lf" novalidate>${mode === 'login' ? `
+        <div class="fld" data-fld="email"><label for="l-email">Почта</label><input id="l-email" name="email" type="email" autocomplete="username" placeholder="name@mail.kz"></div>
+        <div class="fld" data-fld="password"><label for="l-pw">Пароль</label><input id="l-pw" name="password" type="password" autocomplete="current-password"></div>
+        <button class="btn pri big" type="submit">Войти</button>
+        <p class="small muted" style="text-align:center;margin-top:12px">Нет студии? <a href="#login" id="to-reg">Создать студию</a></p>` : `
+        <div class="fld" data-fld="studio"><label for="r-studio">Название студии</label><input id="r-studio" name="studio" placeholder="Например, «Лотос»"></div>
+        <div class="fld" data-fld="name"><label for="r-name">Ваше имя</label><input id="r-name" name="name" autocomplete="name"></div>
+        <div class="fld" data-fld="email"><label for="r-email">Почта</label><input id="r-email" name="email" type="email" autocomplete="username"></div>
+        <div class="fld" data-fld="password"><label for="r-pw">Пароль (от 8 символов)</label><input id="r-pw" name="password" type="password" autocomplete="new-password"></div>
+        <button class="btn pri big" type="submit">Создать студию</button>
+        <p class="small muted" style="text-align:center;margin-top:12px"><a href="#login" id="to-login">У меня уже есть аккаунт</a></p>`}
+        <div class="alert bad hide" id="lerr" role="alert" style="margin:12px 0 0"></div></form></div></div></div>`;
+    const err = m => { const e = $('#lerr'); e.textContent = m; e.classList.toggle('hide', !m); };
+    const finish = res => { setSession(res); go(home(), null, true); };
+    for (const role of ['manager', 'florist']) {
+      const b = $('#d-' + role); if (!b) continue;
+      b.onclick = async () => {
+        err(''); $$('.btn.big').forEach(x => x.disabled = true); busy(b, true, 'Готовим демо…');
+        try { finish(await api('POST', '/auth/demo', { role }, { timeout: 25000 })); } catch (e) { err(errMsg(e)); busy(b, false); $$('.btn.big').forEach(x => x.disabled = false); }
+      };
+    }
+    $('#to-reg')?.addEventListener('click', e => { e.preventDefault(); mode = 'reg'; draw(); });
+    $('#to-login')?.addEventListener('click', e => { e.preventDefault(); mode = 'login'; draw(); });
+    $('#lf').onsubmit = async e => {
+      e.preventDefault(); err(''); fieldErrors($('#lf'), {});
+      const body = Object.fromEntries(new FormData(e.target));
+      const btn = $('button[type=submit]', e.target); busy(btn, true, 'Входим…');
+      try { finish(await api('POST', mode === 'login' ? '/auth/login' : '/auth/register', body, { timeout: 20000 })); }
+      catch (x) { busy(btn, false); if (x.fields && Object.keys(x.fields).length) fieldErrors($('#lf'), x.fields); else err(errMsg(x)); }
+    };
+  };
+  draw();
+};
+
+/* ---------- доска заказов ---------- */
+const COLS = ['new', 'assembling', 'ready', 'delivery', 'done'];
+function orderCard(o, withDay) {
+  const flags = [];
+  if (o.unsent) flags.push('<span class="badge b-alert">Флорист не знает об изменениях</span>');
+  else if (o.unread) flags.push('<span class="badge b-warn pulse">Флорист не прочитал</span>');
+  else if (o.changed && ['new', 'assembling', 'ready'].includes(o.status)) flags.push('<span class="badge b-warn">Изменён</span>');
+  if (o.overdue) flags.push('<span class="badge b-alert">Просрочен</span>');
+  if (o.pay && o.pay !== 'Оплачено' && !['done', 'cancelled'].includes(o.status)) flags.push(`<span class="badge b-ch">${esc(o.pay)}</span>`);
+  flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
+  return `<a class="oc" href="#order/${o.id}"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
+    <div class="who">${esc(o.name)}</div><div class="what">${esc(o.items)}</div><div class="flags">${flags.join('')}</div></a>`;
+}
+pages.board = async (_, my) => {
+  const f = S.board;
+  view().innerHTML = `<div id="head"></div>
+    <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
+      <input class="search" type="search" id="q" placeholder="Поиск: имя, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
+      <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${S.cfg.channels.map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label></div>
+    <div id="list">${skeleton(3)}</div>`;
+  const load = async () => {
+    const qs = new URLSearchParams({ date: f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
+    const data = await api('GET', '/orders?' + qs);
+    if (stale(my)) return;
+    S.today = data.today; draw(data.orders);
+  };
+  const draw = orders => {
+    const by = s => orders.filter(o => o.status === s);
+    const active = orders.filter(o => !['done', 'cancelled'].includes(o.status));
+    $('#head').innerHTML = pageHead('Заказы', `${f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
+    if (!orders.length) { $('#list').innerHTML = `<div class="card empty"><b>${f.q || f.channel || f.changed ? 'Ничего не найдено' : 'Заказов пока нет'}</b>${f.q || f.channel || f.changed ? 'Измените поиск или фильтры.' : 'Создайте первый заказ из сообщения клиента.'}<div style="margin-top:14px"><a class="btn pri" href="#new">Создать заказ</a></div></div>`; return; }
+    const cancelled = by('cancelled');
+    $('#list').innerHTML = `<div class="cols">${COLS.map(s => `<section class="col" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
+      ${cancelled.length ? `<details style="margin-top:14px"><summary class="muted">Отменённые (${cancelled.length})</summary><div style="margin-top:10px;max-width:340px">${cancelled.map(o => orderCard(o, true)).join('')}</div></details>` : ''}`;
+  };
+  $('#dates').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; f.date = b.dataset.d; $$('#dates .chip').forEach(x => x.classList.toggle('on', x === b)); $('#list').innerHTML = skeleton(3); load().catch(e => showErr(e)); };
+  let t; $('#q').oninput = e => { f.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(() => load().catch(showErr), 300); };
+  $('#ch').onchange = e => { f.channel = e.target.value; load().catch(showErr); };
+  $('#chg').onchange = e => { f.changed = e.target.checked; e.target.parentElement.classList.toggle('on', f.changed); load().catch(showErr); };
+  const showErr = e => { $('#list').innerHTML = `<div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div>`; $('#retry').onclick = () => { $('#list').innerHTML = skeleton(3); load().catch(showErr); }; };
+  S.pollFn = load; startPoll(load, 10000);
+  await load();
+};
+
+/* ---------- новый заказ ---------- */
+pages.new = async () => {
+  const pre = S.prefill || {}; S.prefill = null;
+  const st = { channel: pre.channel || 'Instagram', tags: {}, missing: [], parsed: false };
+  view().innerHTML = pageHead('Новый заказ', 'Вставьте сообщение клиента, система заполнит карточку, вам останется проверить') + `
+    <div class="two"><div class="card" id="left"><h2>1. Сообщение клиента</h2>
+      <div class="chips" id="chs" style="margin-bottom:12px">${S.cfg.channels.slice(0, 4).map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${c}">${c}</button>`).join('')}</div>
+      <div class="fld"><label for="client">Имя в чате (необязательно)</label><input id="client" type="text" placeholder="Например, Асель М." autocomplete="off"></div>
+      <div class="fld"><label for="msg">Текст переписки</label><textarea id="msg" rows="8" maxlength="3000" placeholder="Вставьте сообщение клиента"></textarea></div>
+      <div class="row wrap"><button class="btn pri" id="parse" type="button">Разобрать сообщение</button><button class="btn ghost" id="sample" type="button">Вставить пример</button></div>
+      <p class="small muted" style="margin-top:10px">Зелёным помечено то, что взято из переписки. Жёлтое проверьте. Красное заполните.</p></div>
+    <div class="card" id="right"><h2>2. Карточка заказа</h2><div id="dup"></div>
+      <div class="grid2" id="form">${FIELDS.map(f => fieldHtml(f, pre[f.k] ?? '')).join('')}</div><datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist>
+      <div class="row wrap" style="margin-top:6px"><button class="btn pri grow" id="save-send" type="button">Сохранить и отправить флористу</button><button class="btn" id="save" type="button">Сохранить без отправки</button></div></div></div>`;
+  const root = view(), form = $('#form');
+  bindDays(root);
+  const checkDup = watchDuplicates(root);
+  const paint = () => {
+    for (const f of FIELDS) {
+      const w = $(`[data-fld="${f.k}"]`, form), tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form).value.trim();
+      w.classList.remove('s-chat', 's-check'); tag.className = 'tag'; tag.textContent = '';
+      if (st.tags[f.k] === 'chat' && val) { w.classList.add('s-chat'); tag.classList.add('chat'); tag.textContent = 'из чата'; }
+      else if (st.tags[f.k] === 'check' && val) { w.classList.add('s-check'); tag.classList.add('check'); tag.textContent = 'проверьте'; }
+      else if (st.parsed && st.missing.includes(f.k) && !val) { tag.classList.add('miss'); tag.textContent = 'заполните'; }
+    }
+  };
+  form.addEventListener('input', e => { const k = e.target.dataset.f; if (k) { delete st.tags[k]; st.missing = st.missing.filter(x => x !== k); w_clear(k); paint(); } });
+  const w_clear = k => { const w = $(`[data-fld="${k}"]`, form); w.classList.remove('err'); $('.errtxt', w)?.remove(); };
+  $('#chs').onclick = e => { const b = e.target.closest('[data-ch]'); if (!b) return; st.channel = b.dataset.ch; $$('#chs .chip').forEach(x => x.classList.toggle('on', x === b)); };
+  const parse = async () => {
+    const message = $('#msg').value.trim();
+    if (!message) { $('#msg').focus(); return toast('Вставьте сообщение клиента', 'bad'); }
+    const btn = $('#parse'); busy(btn, true, 'Разбираем…');
+    try {
+      const r = await api('POST', '/orders/parse', { message, client: $('#client').value.trim() });
+      st.tags = r.tags; st.missing = r.missing; st.parsed = true;
+      for (const [k, v] of Object.entries(r.fields)) { const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); } }
+      paint(); checkDup();
+      if (r.known_client) toast(`Знакомый клиент: ${r.known_client.name}. История заказов в разделе «Клиенты».`, 'good');
+      else if (!r.missing.length) toast('Всё нашли. Проверьте жёлтые поля.', 'good'); else toast(`Заполните вручную: ${r.missing.map(k => FIELD_RU[k].toLowerCase()).join(', ')}`);
+    } catch (e) { toast(errMsg(e), 'bad'); } finally { busy(btn, false); }
+  };
+  $('#parse').onclick = parse;
+  $('#sample').onclick = () => { $('#client').value = 'Алия К.'; $('#msg').value = 'Здравствуйте! Хочу 15 красных роз на завтра к 18:00, привезти на ул. Абая 10, кв. 5. Упаковку лучше крафт. Открытку напишите: «С днём рождения, мама!»'; parse(); };
+  const submit = async (send, confirm = false) => {
+    const btn = $(send ? '#save-send' : '#save'); $('#save').disabled = $('#save-send').disabled = true; busy(btn, true, 'Сохраняем…');
+    const body = { ...collect(form), channel: st.channel, send };
+    if (body.price === '') delete body.price;
+    if (confirm) body.confirm_duplicate = true;
+    try {
+      const r = await api('POST', '/orders', body, { timeout: 20000 });
+      toast(send ? `Заказ №${r.order.number} создан и отправлен флористу` : `Заказ №${r.order.number} сохранён`, 'good');
+      go('order', r.order.id);
+    } catch (e) {
+      busy(btn, false); $('#save').disabled = $('#save-send').disabled = false;
+      if (e.code === 'duplicate') {
+        const d = e.data.duplicates;
+        modal({ title: 'Похожий заказ уже есть', body: `<p>${d.map(x => `№${x.number} · ${esc(x.name)} · ${x.due_time} · ${esc(x.addr)}`).join('<br>')}</p><p class="muted small" style="margin-top:8px">Тот же адрес или телефон в это время. Возможно, клиент пишет повторно.</p>`,
+          actions: [{ label: 'Открыть существующий', onClick: () => go('order', d[0].id) }, { label: 'Это другой заказ, создать', cls: 'pri', onClick: () => submit(send, true) }] });
+      } else if (e.status === 422) { fieldErrors(root, e.fields); toast('Проверьте выделенные поля', 'bad'); }
+      else toast(errMsg(e), 'bad');
+    }
+  };
+  $('#save-send').onclick = () => submit(true);
+  $('#save').onclick = () => submit(false);
+  if (pre.items || pre.name) { st.tags = {}; paint(); }
+};
+
+/* ---------- карточка заказа (менеджер) ---------- */
+function timeline(events) {
+  const ICON = { created: 'Создан', edit: 'Изменён', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус' };
+  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${e.kind === 'edit' && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
+}
+pages.order = async (id, my) => {
+  let d = null, editing = false;
+  const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing) draw(); };
+  const call = async (path, body, okMsg, btn) => {
+    busy(btn, true); S.busy = true;
+    try { const r = await api('POST', `/orders/${id}${path}`, body || {}); if (okMsg) toast(okMsg, 'good'); await load(); return r; }
+    catch (e) { toast(errMsg(e), 'bad'); if (e.status === 409) load().catch(() => {}); } finally { S.busy = false; busy(btn, false); }
+  };
+  const draw = () => {
+    const o = d.order, closed = ['done', 'cancelled'].includes(o.status), inWork = ['assembling', 'ready'].includes(o.status);
+    let alerts = '';
+    if (o.unsent) alerts += `<div class="alert warn"><b>Флорист ещё не знает об изменениях</b>${diffHtml(d.unsent_changes.flatMap(e => e.changes))}<div style="margin-top:10px"><button class="btn pri sm" data-act="send">Отправить флористу</button></div></div>`;
+    else if (o.unread) alerts += '<div class="alert info"><b>Флорист ещё не прочитал изменения</b>Когда прочитает, здесь и в журнале появится отметка.</div>';
+    if (o.status === 'cancelled') alerts += '<div class="alert bad"><b>Заказ отменён</b>Его можно вернуть в работу.</div>';
+    const acts = [];
+    if (o.status === 'new') acts.push(['send', 'Отправить флористу', 'pri']);
+    if (o.unsent) acts.push(['send', 'Отправить изменения флористу', 'pri']);
+    if (o.status === 'ready') acts.push(['delivery', 'Передать в доставку', 'pri'], ['done', 'Выдан клиенту', '']);
+    if (o.status === 'delivery') acts.push(['done', 'Доставлен', 'pri']);
+    if (o.status === 'cancelled') acts.push(['restore', 'Вернуть в работу', 'pri']);
+    if (!closed) acts.push(['edit', 'Изменить', ''], ['cancel', 'Отменить заказ', 'danger']);
+    const kv = (k, v) => `<dt>${k}</dt><dd>${v || '<span class="muted">—</span>'}</dd>`;
+    view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
+      ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
+      ${alerts}<div class="two"><div class="card" id="details"><h2>Детали</h2><dl class="kv">
+        ${kv('Клиент', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история</a>` : ''}`)}${kv('Телефон', `<a href="tel:${esc(o.phone)}">${esc(fmtPhone(o.phone))}</a>`)}${kv('Адрес', esc(o.addr))}
+        ${kv('Дата и время', `${fmtDay(o.due_date)}, ${o.due_time}`)}${kv('Состав', esc(o.items))}${kv('Упаковка', esc(o.pack))}${kv('Открытка', esc(o.card))}${kv('Комментарий', esc(o.comment))}
+        ${kv('Оплата', `${esc(o.pay)} · ${money(o.price)}`)}</dl></div>
+        <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
+    view().onclick = e => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const a = b.dataset.act;
+      if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
+      else if (a === 'delivery' || a === 'done' || a === 'restore') call('/status', { status: a === 'restore' ? 'new' : a }, { delivery: 'Заказ передан в доставку', done: 'Заказ выполнен', restore: 'Заказ возвращён в работу' }[a], b);
+      else if (a === 'edit') startEdit();
+      else if (a === 'cancel') modal({ title: 'Отменить заказ?', body: `<div class="fld"><label for="rs">Причина (необязательно)</label><input id="rs" type="text" maxlength="200" placeholder="Клиент передумал"></div>`,
+        actions: [{ label: 'Не отменять' }, { label: 'Отменить заказ', cls: 'coral', onClick: async close => { await call('/status', { status: 'cancelled', reason: $('#rs').value.trim() }, 'Заказ отменён'); } }] });
+    };
+  };
+  const startEdit = () => {
+    editing = true; const o = d.order, notifyable = ['assembling', 'ready'].includes(o.status) && o.sent_rev > 0;
+    const vals = { ...o, phone: fmtPhone(o.phone) };
+    $('#details').innerHTML = `<h2>Изменить заказ</h2><div class="grid2" id="form">${FIELDS.map(f => fieldHtml(f, vals[f.k] ?? '')).join('')}${fieldHtml({ k: 'channel', label: 'Канал', select: 'channels' }, '').replace(/<select[\s\S]*<\/select>/, `<select id="f-channel" data-f="channel">${S.cfg.channels.map(c => `<option ${c === o.channel ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`)}</div><datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist>
+      ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
+      <div class="row wrap" style="margin-top:10px"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
+    bindDays($('#details'));
+    $('#cancel').onclick = () => { editing = false; draw(); };
+    $('#save').onclick = async () => {
+      const btn = $('#save'); busy(btn, true, 'Сохраняем…'); S.busy = true;
+      const body = collect($('#form')); if (body.price === '') delete body.price; if (notifyable) body.notify = $('#notify').checked;
+      try {
+        const r = await api('PATCH', '/orders/' + id, body);
+        editing = false; toast(!r.changed ? 'Изменений нет' : r.notified ? 'Сохранено. Флорист уведомлён' : 'Сохранено', 'good'); await load(); draw();
+      } catch (e) { busy(btn, false); if (e.status === 422) { fieldErrors($('#details'), e.fields); toast('Проверьте выделенные поля', 'bad'); } else toast(errMsg(e), 'bad'); }
+      finally { S.busy = false; }
+    };
+  };
+  S.pollFn = load; startPoll(load, 8000);
+  await load();
+};
+
+/* ---------- флорист: очередь и сборка ---------- */
+pages.assembly = async (_, my) => {
+  let tab = 'todo', orders = [];
+  view().innerHTML = `<div id="head"></div><div class="fl" style="margin:0"><div class="chips" id="tabs" style="margin-bottom:14px"></div><div id="list">${skeleton(3)}</div></div>`;
+  const draw = () => {
+    const todo = orders.filter(o => o.status === 'assembling'), done = orders.filter(o => o.status === 'ready');
+    setCount('assembly', todo.length);
+    $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}` : 'Всё собрано');
+    $('#tabs').innerHTML = [['todo', `К сборке (${todo.length})`], ['done', `Собраны (${done.length})`]].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('');
+    const list = tab === 'todo' ? todo : done;
+    $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
+      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(o.items)}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
+      <div class="flags" style="margin-top:8px">${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
+      : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
+  };
+  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
+  const load = async () => { const r = await api('GET', '/orders?date=all'); if (stale(my)) return; S.today = r.today; orders = r.orders; draw(); };
+  S.pollFn = load; startPoll(load, 8000); await load();
+};
+const CHECKS = ['Состав и количество совпадают с заказом', 'Упаковка выбрана как в заказе', 'Открытка вложена, текст проверен', 'Цветы свежие, без повреждений'];
+pages.work = async (id, my) => {
+  let d = null, ticks = [false, false, false, false], lastKey = null, lastJson = '';
+  const load = async () => {
+    let nd;
+    try { nd = await api('GET', '/orders/' + id); } catch (e) {
+      if (e.status === 404) { if (!stale(my)) view().innerHTML = `<div class="fl"><div class="card empty"><b>Заказ больше не на сборке</b><a class="btn pri" href="#assembly">К списку заказов</a></div></div>`; return; }
+      throw e;
+    }
+    if (stale(my)) return;
+    const key = `${nd.order.sent_rev}:${nd.order.status}`;
+    if (lastKey && key !== lastKey) { ticks = [false, false, false, false]; if (nd.order.status === 'assembling') toast('Заказ изменили. Прочитайте обновление.', 'bad', 6000); }
+    lastKey = key;
+    const j = JSON.stringify(nd); if (j === lastJson) return; lastJson = j; d = nd; draw();
+  };
+  const draw = () => {
+    const o = d.order, ready = o.status === 'ready', unread = o.unread, edits = d.events.filter(e => e.kind === 'edit');
+    const kv = (k, v, big) => v ? `<div style="margin-bottom:14px"><div class="muted small">${k}</div><div style="${big ? 'font-size:22px;font-weight:700' : 'font-size:17px'};white-space:pre-wrap">${esc(v)}</div></div>` : '';
+    const all = ticks.every(Boolean);
+    view().innerHTML = `<div class="fl"><p class="small" style="margin-bottom:8px"><a href="#assembly">← К сборке</a></p>
+      <div class="row between" style="align-items:flex-end"><div><div class="big-time">${o.due_time}</div><div class="muted">${fmtDay(o.due_date)} · заказ №${o.number} · для ${esc(o.name)}</div></div>${statusBadge(o.status)}</div>
+      ${unread ? `<div class="alert warn" style="margin-top:14px"><b>Заказ изменили. Прочитайте, что поменялось:</b>${diffHtml(d.unread_changes.flatMap(e => e.changes))}<button class="btn pri big" id="ack" style="margin-top:12px">Прочитал(а)</button></div>` : ''}
+      <div class="card" style="margin:14px 0">${kv('Состав', o.items, true)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
+        ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}</div>
+      ${ready ? `<div class="alert good"><b>Букет собран</b>Менеджер передаст его в доставку.</div><a class="btn big" href="#assembly">К списку</a>`
+        : `<h2 style="margin:18px 0 10px">Проверка перед отправкой</h2>${CHECKS.map((c, i) => `<label class="chk ${ticks[i] ? 'on' : ''} ${unread ? 'off' : ''}"><input type="checkbox" data-i="${i}" ${ticks[i] ? 'checked' : ''} ${unread ? 'disabled' : ''}><span>${c}</span></label>`).join('')}
+        <button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''} style="margin-top:8px">Букет собран</button>
+        ${unread ? '<p class="small muted" style="margin-top:8px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? '<p class="small muted" style="margin-top:8px;text-align:center">Отметьте все пункты проверки</p>' : ''}`}</div>`;
+    $$('[data-i]').forEach(c => c.onchange = () => { ticks[+c.dataset.i] = c.checked; draw(); });
+    $('#ack')?.addEventListener('click', async e => {
+      busy(e.currentTarget, true, 'Подтверждаем…'); S.busy = true;
+      try { await api('POST', `/orders/${id}/ack`, { rev: o.sent_rev }); lastJson = ''; await load(); } catch (x) { toast(errMsg(x), 'bad'); lastJson = ''; load().catch(() => {}); } finally { S.busy = false; }
+    });
+    $('#done')?.addEventListener('click', async e => {
+      busy(e.currentTarget, true, 'Отправляем…'); S.busy = true;
+      try { await api('POST', `/orders/${id}/complete`, { rev: o.sent_rev, checklist: ticks }); toast(`Заказ №${o.number} собран`, 'good'); go('assembly'); }
+      catch (x) { toast(errMsg(x), 'bad'); lastJson = ''; load().catch(() => {}); } finally { S.busy = false; }
+    });
+  };
+  S.pollFn = load; startPoll(load, 6000); await load();
+};
+
+/* ---------- клиенты ---------- */
+pages.clients = async (_, my) => {
+  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
+  const load = async () => {
+    const q = $('#q').value.trim(); const r = await api('GET', '/clients' + (q ? '?q=' + encodeURIComponent(q) : '')); if (stale(my)) return;
+    $('#list').innerHTML = r.clients.length ? `<div class="card" style="padding:4px 18px">${r.clients.map(c => `<a class="list-row" href="#client/${c.id}" style="color:inherit"><div class="grow"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))}${c.last_order ? ` · последний заказ ${fmtDay(c.last_order)}` : ''}</div></div><div style="text-align:right"><b>${c.orders_count} зак.</b><div class="muted small">${money(c.total)}</div></div></a>`).join('')}</div>`
+      : `<div class="card empty"><b>${q ? 'Никого не нашли' : 'Клиентов пока нет'}</b>Клиенты появляются автоматически при создании заказа.</div>`;
+  };
+  let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(e => toast(errMsg(e), 'bad')), 300); };
+  await load();
+};
+pages.client = async (id, my) => {
+  const r = await api('GET', '/clients/' + id); if (stale(my)) return;
+  const c = r.client;
+  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), addr: o.addr, items: o.items, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
+  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), esc(fmtPhone(c.phone)), `<button class="btn pri" id="again">Новый заказ</button>`)}
+    <div class="two"><div class="card"><h2>История заказов (${r.orders.length})</h2>${r.orders.length ? r.orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(o.items)}${o.pack ? ' · ' + esc(o.pack) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>'}</div>
+      <div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" maxlength="500" placeholder="Любит пионы, не любит гипсофилу…">${esc(c.note)}</textarea></div>
+        <div class="fld"><label for="bd">День рождения</label><input id="bd" type="date" value="${esc(c.birthday || '')}"></div><button class="btn pri" id="saveC">Сохранить</button></div></div>`;
+  view().onclick = e => { const b = e.target.closest('[data-rep]'); if (b) repeat(r.orders.find(o => o.id === b.dataset.rep)); };
+  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), addr: o.addr, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
+  $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value, birthday: $('#bd').value || null }); toast('Сохранено', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
+};
+
+/* ---------- склад ---------- */
+const WRITEOFF = ['Увяли', 'Сломаны при сборке', 'Брак поставщика', 'Использовано вне заказа', 'Другое'];
+pages.stock = async (_, my) => {
+  const isM = S.user.role === 'manager'; let items = [];
+  view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', isM ? '<button class="btn pri" id="addItem">+ Позиция</button>' : '') + `<div id="list">${skeleton(4)}</div><details style="margin-top:16px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>`;
+  const draw = () => {
+    const low = items.filter(i => i.low).length;
+    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}<div class="card" style="padding:4px 18px">${items.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div><div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}</div></div>
+      <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>`
+      : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
+  };
+  const load = async () => { const r = await api('GET', '/stock'); if (stale(my)) return; items = r.items; draw(); };
+  const op = (kind, item) => modal({
+    title: `${kind === 'off' ? 'Списание' : 'Приход'}: ${item.name}`,
+    body: `<div class="fld"><label for="qty">Количество (${esc(item.unit)})</label><input id="qty" type="number" min="1" inputmode="numeric" placeholder="${kind === 'off' ? `не больше ${item.qty}` : '10'}"></div>
+      <div class="fld"><label for="why">${kind === 'off' ? 'Причина' : 'Комментарий'}</label>${kind === 'off' ? `<select id="why">${WRITEOFF.map(w => `<option>${w}</option>`).join('')}</select>` : '<input id="why" type="text" placeholder="Поставка">'}</div><div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: kind === 'off' ? 'Списать' : 'Принять', cls: 'pri', stay: true, onClick: async close => {
+      const qty = parseInt($('#qty').value, 10);
+      if (!(qty > 0)) { $('#merr').textContent = 'Введите количество больше нуля'; return false; }
+      try { await api('POST', `/stock/${item.id}/${kind === 'off' ? 'writeoff' : 'receive'}`, { qty, reason: $('#why').value.trim() || (kind === 'off' ? 'Другое' : 'Поставка') }); close(); toast(kind === 'off' ? 'Списано' : 'Принято', 'good'); await load(); if ($('#movesBox').open) loadMoves(); }
+      catch (e) { $('#merr').textContent = errMsg(e); return false; } } }] });
+  $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); };
+  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт' }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || errMsg(e); return false; } } }] }));
+  const loadMoves = async () => { const r = await api('GET', '/stock/moves'); $('#moves').innerHTML = r.moves.length ? `<div class="card" style="padding:4px 18px">${r.moves.map(m => `<div class="list-row"><div><b>${esc(m.item)}</b> <span class="${m.delta < 0 ? 'badge b-alert' : 'badge b-ready'}">${m.delta > 0 ? '+' : ''}${m.delta} ${esc(m.unit)}</span><div class="muted small">${esc(m.reason)} · ${esc(m.actor_name)}</div></div><span class="muted small">${fmtWhen(m.at)}</span></div>`).join('')}</div>` : '<p class="muted">Движений пока нет</p>'; };
+  $('#movesBox').ontoggle = e => { if (e.target.open) loadMoves().catch(x => toast(errMsg(x), 'bad')); };
+  S.pollFn = load; startPoll(load, 15000); await load();
+};
+
+/* ---------- журнал, команда, «ещё» ---------- */
+pages.log = async (_, my) => {
+  const r = await api('GET', '/events'); if (stale(my)) return;
+  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.text || e.kind)}</div>${e.kind === 'edit' ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+};
+pages.team = async (_, my) => {
+  const draw = async () => {
+    const r = await api('GET', '/team'); if (stale(my)) return;
+    view().innerHTML = pageHead('Команда', 'Менеджеры и флористы вашей студии') + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b> <span class="badge ${u.role === 'manager' ? 'b-new' : 'b-ready'}">${u.role === 'manager' ? 'Менеджер' : 'Флорист'}</span>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}<div class="muted small">${esc(u.email)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+      <div class="card"><h2>Добавить сотрудника</h2><form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
+      <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option></select></div><button class="btn pri" type="submit">Добавить</button></form></div></div>`;
+    $('#tf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#tf'), {}); const b = $('button', e.target); busy(b, true); try { await api('POST', '/team', Object.fromEntries(new FormData(e.target))); toast('Сотрудник добавлен', 'good'); await draw(); } catch (x) { busy(b, false); if (x.status === 422 || x.status === 409) fieldErrors($('#tf'), x.fields); else toast(errMsg(x), 'bad'); } };
+    view().onclick = async e => { const b = e.target.closest('[data-tog]'); if (!b) return; busy(b, true); try { await api('POST', `/team/${b.dataset.tog}/active`, { active: b.dataset.to === 'true' }); await draw(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); } };
+  };
+  await draw();
+};
+pages.more = async () => {
+  const m = S.user.role === 'manager';
+  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${m ? 'менеджер' : 'флорист'}`) + `<div class="card" style="padding:4px 18px">${m ? '<a class="list-row" href="#log" style="color:inherit"><b>Журнал заказов</b><span>›</span></a><a class="list-row" href="#team" style="color:inherit"><b>Команда</b><span>›</span></a>' : ''}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
+  $('#lo').onclick = () => logout();
+};
+
+/* ---------- запуск ---------- */
+(async function boot() {
+  const fail = e => { $('#app').innerHTML = `<div class="boot"><div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div></div>`; $('#retry').onclick = () => { $('#app').innerHTML = '<div class="boot"><div class="spinner"></div></div>'; boot(); }; };
+  try { S.cfg = await api('GET', '/config'); S.today = S.cfg.today; } catch (e) { return fail(e); }
+  const t = store.get('crm_token');
+  if (t) {
+    S.token = t;
+    try { const me = await api('GET', '/me'); S.user = me.user; S.tenant = me.tenant; }
+    catch (e) { if (e.status === 0) return fail(e); S.token = null; store.set('crm_token', null); }
+  }
+  if (!location.hash || location.hash === '#') history.replaceState(null, '', '#' + (S.token ? home() : 'login'));
+  route();
+})();

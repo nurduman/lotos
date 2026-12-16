@@ -1,0 +1,8 @@
+#!/bin/bash
+# Сбрасывает тестовую БД и запускает приложение на настоящем Postgres (для e2e). Порт 8765.
+cd "$(dirname "$0")/../backend"
+pkill -f "tests/server.py" 2>/dev/null; sleep 1
+python3 -c "import conftest; conftest.reset_db()" || exit 1
+PGHOST=/tmp/pg PGPORT=54329 nohup python3 tests/server.py 8765 > /tmp/server.log 2>&1 &
+for i in $(seq 1 60); do curl -sf localhost:8765/api/health >/dev/null && exit 0; sleep 0.5; done
+echo "сервер не поднялся"; cat /tmp/server.log; exit 1

@@ -1,0 +1,21 @@
+databases:
+  - name: lotos-db
+    plan: free
+    databaseName: crm
+    user: crm_owner
+services:
+  - type: web
+    name: lotos-crm
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MIGRATE_DATABASE_URL
+        fromDatabase: { name: lotos-db, property: connectionString }
+      - key: APP_DB_PASSWORD
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMO_MODE
+        value: "true"
