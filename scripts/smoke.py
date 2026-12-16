@@ -55,5 +55,13 @@ s, d, _ = call("POST", "/api/auth/demo", {"role": "florist"})
 check("демо-вход флориста", s == 200)
 s, d2, _ = call("GET", "/api/orders?date=all", token=d["token"])
 check("флорист не видит телефон и цену", s == 200 and all("phone" not in o and "price" not in o for o in d2["orders"]))
+s, d, _ = call("POST", "/api/auth/demo", {"role": "director"}, timeout=60)
+check("демо-вход директора", s == 200 and d.get("user", {}).get("role") == "director", s)
+if s == 200:
+    for p in ["/api/fin/meta", "/api/fin/overview", "/api/fin/entries", "/api/fin/payroll", "/api/fin/recurring", "/api/fin/taxes", "/api/fin/report"]:
+        s2, _, m = call("GET", p, token=d["token"])
+        check(f"GET {p}", s2 == 200 and m < 3000, f"{s2} {m:.0f}мс")
+s, _, _ = call("GET", "/api/fin/overview", token=tok)
+check("менеджеру финансы закрыты (403)", s == 403, s)
 print(f"\nИТОГО: {ok} из {ok + fail}")
 sys.exit(1 if fail else 0)

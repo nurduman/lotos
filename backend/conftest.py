@@ -19,8 +19,9 @@ def pg(args, **kw):
 def reset_db():
     r = pg(["-d", "postgres", "-c", "DROP DATABASE IF EXISTS crm_test WITH (FORCE)", "-c", "CREATE DATABASE crm_test OWNER crm_owner"])
     assert r.returncode == 0, r.stderr
-    r = pg(["-U", "crm_owner", "-d", "crm_test", "-f", os.path.join(ROOT, "sql", "001_init.sql")])
-    assert r.returncode == 0, r.stderr
+    for f in ("001_init.sql", "002_finance.sql"):
+        r = pg(["-U", "crm_owner", "-d", "crm_test", "-f", os.path.join(ROOT, "sql", f)])
+        assert r.returncode == 0, r.stderr
 
 
 @pytest.fixture(scope="session")

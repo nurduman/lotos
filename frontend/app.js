@@ -11,7 +11,12 @@ const store = {
 };
 const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'stock', 'log', 'team', 'more'];
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
-const home = () => (S.user?.role === 'florist' ? 'assembly' : 'board');
+const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
+const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
+const PAGES_BY_ROLE = { manager: MANAGER_PAGES, florist: FLORIST_PAGES, director: DIRECTOR_PAGES };
+const ROLE_RU = { manager: 'Менеджер', florist: 'Флорист', director: 'Директор' };
+const isMgr = () => ['manager', 'director'].includes(S.user?.role);
+const home = () => ({ florist: 'assembly', director: 'fin' }[S.user?.role] || 'board');
 
 /* ---------- иконки ---------- */
 const IC = {
@@ -19,6 +24,11 @@ const IC = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.5a3.5 3.5 0 010 7M18 14.8c2 .6 3.2 2.2 3.5 5.2" stroke-linecap="round"/>',
   box: '<path d="M3 8l9-5 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8" stroke-linejoin="round"/>', log: '<path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4" stroke-linecap="round"/>',
   team: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3.2-6 7-6s6.5 2 7 6" stroke-linecap="round"/>', more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  chart: '<path d="M4 20h16M7 16v-5M12 16V7M17 16v-8" stroke-linecap="round"/>', wallet: '<path d="M4 7h14a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V7zm0 0l11-3v3M16 13.5h2" stroke-linecap="round" stroke-linejoin="round"/>',
+  coins: '<ellipse cx="9" cy="7" rx="5" ry="2.5"/><path d="M4 7v4c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5V7M10 15.5c.9 1.2 2.8 2 5 2 2.8 0 5-1.1 5-2.5v-4c0-1.4-2.2-2.5-5-2.5" stroke-linecap="round"/>',
+  repeat: '<path d="M4 11V9a3 3 0 013-3h12l-3-3M20 13v2a3 3 0 01-3 3H5l3 3" stroke-linecap="round" stroke-linejoin="round"/>',
+  percent: '<path d="M19 5L5 19" stroke-linecap="round"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
+  report: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 17v-3M12 17v-6M15 17v-4" stroke-linecap="round" stroke-linejoin="round"/>',
   flower: '<circle cx="12" cy="9" r="3"/><path d="M12 12v9M12 17c-4 0-6-2-6.5-5 3.5 0 6 1.5 6.5 5zM12 17c4 0 6-2 6.5-5-3.5 0-6 1.5-6.5 5z" stroke-linecap="round"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">${IC[n]}</svg>`;
@@ -128,16 +138,19 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 const NAV = {
   manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
   florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
+  director: [['-', 'Финансы'], ['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['fixed', 'Постоянные расходы', 'repeat'], ['taxes', 'Налоги', 'percent'], ['reports', 'Отчёты', 'report'],
+    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
 };
-const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']] };
+const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
+  director: [['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['board', 'Заказы', 'orders'], ['more', 'Ещё', 'more']] };
 function renderShell(active) {
   const role = S.user.role;
   if ($('#view') && $('.shell')?.dataset.role === role + S.user.id) { setActive(active); return; }
-  const link = ([k, l, i]) => `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
+  const link = ([k, l, i]) => k === '-' ? `<div class="nav-h">${l}</div>` : `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
   $('#app').innerHTML = `<div class="shell" data-role="${role + S.user.id}">
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
       <nav class="nav" aria-label="Разделы">${NAV[role].map(link).join('')}</nav>
-      <div class="me"><b>${esc(S.user.name)}</b><span>${role === 'manager' ? 'Менеджер' : 'Флорист'} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
+      <div class="me"><b>${esc(S.user.name)}</b><span>${ROLE_RU[role]} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
     <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><button id="logout2" aria-label="Выйти">Выйти</button></div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков. Можно смело пробовать всё.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${TABS[role].map(link).join('')}</nav></div></div>`;
@@ -145,7 +158,12 @@ function renderShell(active) {
   setActive(active);
 }
 function setActive(k) {
-  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === k || (k === 'order' && a.dataset.nav === 'board') || (k === 'client' && a.dataset.nav === 'clients') || (k === 'work' && a.dataset.nav === 'assembly')));
+  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly' }[k];
+  $$('[data-nav]').forEach(a => {
+    const inBar = !!a.closest('.tabbar'), keys = $$('[data-nav]', a.parentElement).map(x => x.dataset.nav);
+    const target = keys.includes(k) ? k : parent && keys.includes(parent) ? parent : inBar ? 'more' : k;
+    a.classList.toggle('on', a.dataset.nav === target);
+  });
 }
 function setCount(k, n) { $$(`[data-count="${k}"]`).forEach(e => { e.textContent = n; e.classList.toggle('hide', !n); }); }
 const view = () => $('#view');
@@ -169,7 +187,7 @@ async function route() {
   $('#modal-root').innerHTML = '';
   if (!S.token) { if (name !== 'login') return go('login', null, true); return pages.login(); }
   if (name === 'login' || !name) return go(home(), null, true);
-  const allowed = S.user.role === 'manager' ? MANAGER_PAGES : FLORIST_PAGES;
+  const allowed = PAGES_BY_ROLE[S.user.role] || [];
   if (!allowed.includes(name)) { if (pages[name]) toast('Этот раздел недоступен для вашей роли', 'bad'); return go(home(), null, true); }
   renderShell(name);
   window.scrollTo(0, 0);
@@ -258,9 +276,9 @@ pages.login = async () => {
   let mode = 'login';
   const draw = () => {
     $('#app').innerHTML = `<div class="login"><div class="box"><div class="card">
-      <div class="logo-big">${LOGO}</div><h1>Лотос CRM</h1><p class="lead">Заказы, сборка букетов, клиенты и склад цветочной студии</p>
+      <div class="logo-big">${LOGO}</div><h1>Лотос CRM</h1><p class="lead">Заказы, сборка букетов, клиенты, склад и финансы цветочной студии</p>
       ${S.cfg?.demo !== false ? `<div class="stack"><p class="small muted" style="text-align:center">Попробовать без регистрации. Данные демо-студии общие для всех тестировщиков.</p>
-        <button class="btn pri big" id="d-manager">Войти как менеджер</button><button class="btn big" id="d-florist">Войти как флорист</button></div><div class="sep">или</div>` : ''}
+        <button class="btn pri big" id="d-manager">Войти как менеджер</button><button class="btn big" id="d-florist">Войти как флорист</button><button class="btn big" id="d-director">Войти как директор</button></div><div class="sep">или</div>` : ''}
       <form id="lf" novalidate>${mode === 'login' ? `
         <div class="fld" data-fld="email"><label for="l-email">Почта</label><input id="l-email" name="email" type="email" autocomplete="username" placeholder="name@mail.kz"></div>
         <div class="fld" data-fld="password"><label for="l-pw">Пароль</label><input id="l-pw" name="password" type="password" autocomplete="current-password"></div>
@@ -275,7 +293,7 @@ pages.login = async () => {
         <div class="alert bad hide" id="lerr" role="alert" style="margin:12px 0 0"></div></form></div></div></div>`;
     const err = m => { const e = $('#lerr'); e.textContent = m; e.classList.toggle('hide', !m); };
     const finish = res => { setSession(res); go(home(), null, true); };
-    for (const role of ['manager', 'florist']) {
+    for (const role of ['manager', 'florist', 'director']) {
       const b = $('#d-' + role); if (!b) continue;
       b.onclick = async () => {
         err(''); $$('.btn.big').forEach(x => x.disabled = true); busy(b, true, 'Готовим демо…');
@@ -562,7 +580,7 @@ pages.client = async (id, my) => {
 /* ---------- склад ---------- */
 const WRITEOFF = ['Увяли', 'Сломаны при сборке', 'Брак поставщика', 'Использовано вне заказа', 'Другое'];
 pages.stock = async (_, my) => {
-  const isM = S.user.role === 'manager'; let items = [];
+  const isM = isMgr(); let items = [];
   view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', isM ? '<button class="btn pri" id="addItem">+ Позиция</button>' : '') + `<div id="list">${skeleton(4)}</div><details style="margin-top:16px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>`;
   const draw = () => {
     const low = items.filter(i => i.low).length;
@@ -574,11 +592,11 @@ pages.stock = async (_, my) => {
   const op = (kind, item) => modal({
     title: `${kind === 'off' ? 'Списание' : 'Приход'}: ${item.name}`,
     body: `<div class="fld"><label for="qty">Количество (${esc(item.unit)})</label><input id="qty" type="number" min="1" inputmode="numeric" placeholder="${kind === 'off' ? `не больше ${item.qty}` : '10'}"></div>
-      <div class="fld"><label for="why">${kind === 'off' ? 'Причина' : 'Комментарий'}</label>${kind === 'off' ? `<select id="why">${WRITEOFF.map(w => `<option>${w}</option>`).join('')}</select>` : '<input id="why" type="text" placeholder="Поставка">'}</div><div class="errtxt" id="merr" role="alert"></div>`,
+      ${kind === 'off' ? '' : `<div class="fld"><label for="cost">Сумма закупа, ₸ (необязательно)</label><input id="cost" type="number" min="0" step="500" inputmode="numeric" placeholder="0"><div class="hint">Если указать, закуп сразу попадёт в расходы студии</div></div>`}<div class="fld"><label for="why">${kind === 'off' ? 'Причина' : 'Комментарий'}</label>${kind === 'off' ? `<select id="why">${WRITEOFF.map(w => `<option>${w}</option>`).join('')}</select>` : '<input id="why" type="text" placeholder="Поставка">'}</div><div class="errtxt" id="merr" role="alert"></div>`,
     actions: [{ label: 'Отмена' }, { label: kind === 'off' ? 'Списать' : 'Принять', cls: 'pri', stay: true, onClick: async close => {
       const qty = parseInt($('#qty').value, 10);
       if (!(qty > 0)) { $('#merr').textContent = 'Введите количество больше нуля'; return false; }
-      try { await api('POST', `/stock/${item.id}/${kind === 'off' ? 'writeoff' : 'receive'}`, { qty, reason: $('#why').value.trim() || (kind === 'off' ? 'Другое' : 'Поставка') }); close(); toast(kind === 'off' ? 'Списано' : 'Принято', 'good'); await load(); if ($('#movesBox').open) loadMoves(); }
+      try { await api('POST', `/stock/${item.id}/${kind === 'off' ? 'writeoff' : 'receive'}`, { qty, reason: $('#why').value.trim() || (kind === 'off' ? 'Другое' : 'Поставка'), ...(kind === 'off' ? {} : { cost: $('#cost').value.trim() || null }) }); close(); toast(kind === 'off' ? 'Списано' : 'Принято', 'good'); await load(); if ($('#movesBox').open) loadMoves(); }
       catch (e) { $('#merr').textContent = errMsg(e); return false; } } }] });
   $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); };
   $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="errtxt" id="merr" role="alert"></div>`,
@@ -596,19 +614,273 @@ pages.log = async (_, my) => {
 pages.team = async (_, my) => {
   const draw = async () => {
     const r = await api('GET', '/team'); if (stale(my)) return;
-    view().innerHTML = pageHead('Команда', 'Менеджеры и флористы вашей студии') + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b> <span class="badge ${u.role === 'manager' ? 'b-new' : 'b-ready'}">${u.role === 'manager' ? 'Менеджер' : 'Флорист'}</span>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}<div class="muted small">${esc(u.email)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+    view().innerHTML = pageHead('Команда', 'Сотрудники вашей студии и их доступ') + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b> <span class="badge ${{ manager: 'b-new', florist: 'b-ready', director: 'b-delivery' }[u.role]}">${ROLE_RU[u.role]}</span>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}<div class="muted small">${esc(u.email)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
       <div class="card"><h2>Добавить сотрудника</h2><form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
-      <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option></select></div><button class="btn pri" type="submit">Добавить</button></form></div></div>`;
+      <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${S.user.role === 'director' ? '<option value="director">Директор (финансы)</option>' : ''}</select></div><button class="btn pri" type="submit">Добавить</button></form></div></div>`;
     $('#tf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#tf'), {}); const b = $('button', e.target); busy(b, true); try { await api('POST', '/team', Object.fromEntries(new FormData(e.target))); toast('Сотрудник добавлен', 'good'); await draw(); } catch (x) { busy(b, false); if (x.status === 422 || x.status === 409) fieldErrors($('#tf'), x.fields); else toast(errMsg(x), 'bad'); } };
     view().onclick = async e => { const b = e.target.closest('[data-tog]'); if (!b) return; busy(b, true); try { await api('POST', `/team/${b.dataset.tog}/active`, { active: b.dataset.to === 'true' }); await draw(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); } };
   };
   await draw();
 };
 pages.more = async () => {
-  const m = S.user.role === 'manager';
-  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${m ? 'менеджер' : 'флорист'}`) + `<div class="card" style="padding:4px 18px">${m ? '<a class="list-row" href="#log" style="color:inherit"><b>Журнал заказов</b><span>›</span></a><a class="list-row" href="#team" style="color:inherit"><b>Команда</b><span>›</span></a>' : ''}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
+  const m = isMgr(), row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`;
+  const links = S.user.role === 'director' ? [['fixed', 'Постоянные расходы'], ['taxes', 'Налоги'], ['reports', 'Отчёты'], ['new', 'Новый заказ'], ['clients', 'Клиенты'], ['stock', 'Склад'], ['log', 'Журнал заказов'], ['team', 'Команда']]
+    : m ? [['log', 'Журнал заказов'], ['team', 'Команда']] : [];
+  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${ROLE_RU[S.user.role].toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
 };
+
+/* ---------- финансы (директор) ---------- */
+S.fin = { month: null, meta: null, taxPeriod: 'half', taxRef: null, year: null, moneyKind: '', moneyCat: '' };
+const curMonth = () => S.fin.month || (S.today || '').slice(0, 7);
+const addMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const pct = (a, b) => (b ? Math.round((a - b) * 100 / Math.abs(b)) : null);
+const signMoney = n => (n < 0 ? '−' : '') + money(Math.abs(n));
+async function finMeta() { if (!S.fin.meta) S.fin.meta = await api('GET', '/fin/meta'); return S.fin.meta; }
+function monthNav(label, onMove) {
+  const id = 'mn' + Math.random().toString(36).slice(2, 7);
+  setTimeout(() => { const r = $('#' + id); if (!r) return; r.onclick = e => { const b = e.target.closest('[data-mv]'); if (b) onMove(+b.dataset.mv); }; });
+  return `<div class="month-nav" id="${id}"><button class="btn sm" data-mv="-1" aria-label="Предыдущий период">‹</button><b>${esc(label)}</b><button class="btn sm" data-mv="1" aria-label="Следующий период">›</button></div>`;
+}
+const kpi = (label, value, sub = '', cls = '') => `<div class="kpi ${cls}"><div class="kl">${label}</div><div class="kv2">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</div>`;
+const delta = (a, b, goodUp = true) => { const d = pct(a, b); if (d === null || !isFinite(d)) return ''; const good = goodUp ? d >= 0 : d <= 0; return `<span class="${good ? 'pos' : 'neg'}">${d > 0 ? '▲' : d < 0 ? '▼' : '•'} ${Math.abs(d)}%</span> к прошлому месяцу`; };
+/* Столбики: одна серия (величина), подпись значения — во всплывающей подсказке. */
+function vbars(points, { signed = false } = {}) {
+  const max = Math.max(1, ...points.map(p => Math.abs(p.value)));
+  const hasNeg = signed && points.some(p => p.value < 0);
+  return `<div class="vbars ${hasNeg ? 'signed' : ''}" role="img" aria-label="${esc(points.map(p => `${p.label}: ${signMoney(p.value)}`).join('; '))}">${points.map(p => {
+    const h = Math.max(p.value ? 2 : 0, Math.round(Math.abs(p.value) / max * 100));
+    return `<div class="vb ${p.value < 0 ? 'neg' : ''} ${p.muted ? 'muted' : ''}" tabindex="0" data-tip="${esc(p.tip || `${p.label}: ${signMoney(p.value)}`)}"><i style="height:${hasNeg ? h / 2 : h}%"></i><span>${esc(p.short ?? p.label)}</span></div>`;
+  }).join('')}</div>`;
+}
+function hbars(rows, total) {
+  const max = Math.max(1, ...rows.map(r => r.value));
+  return rows.length ? rows.map(r => `<div class="hb" tabindex="0" data-tip="${esc(`${r.label}: ${money(r.value)}${total ? ` (${Math.round(r.value * 100 / total)}%)` : ''}`)}"><div class="row between"><span>${esc(r.label)}</span><b>${money(r.value)}</b></div><div class="bar"><i style="width:${Math.max(1, r.value / max * 100)}%"></i></div></div>`).join('') : '<p class="muted">Нет данных за период</p>';
+}
+function downloadCsv(name, rows) {
+  const cell = v => { const t = String(v ?? ''); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const blob = new Blob(['﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const optList = (list, sel) => list.map(x => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
+const fld = (id, label, input, hint = '') => `<div class="fld" data-fld="${id}"><label for="x-${id}">${label}</label>${input}${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
+function formModal({ title, body, submit, okMsg, onOk }) {
+  modal({ title, body: body + '<div class="errtxt" id="merr" role="alert"></div>', actions: [{ label: 'Отмена' }, { label: submit, cls: 'pri', stay: true, onClick: async close => {
+    const root = $('#m-body'); fieldErrors(root, {}); $('#merr').textContent = '';
+    const vals = Object.fromEntries($$('[data-k]', root).map(e => [e.dataset.k, e.type === 'checkbox' ? e.checked : e.value.trim()]));
+    try { await onOk(vals); close(); if (okMsg) toast(okMsg, 'good'); }
+    catch (e) { if (e.fields && Object.keys(e.fields).length) { fieldErrors(root, Object.fromEntries(Object.entries(e.fields).map(([k, v]) => [k, typeof v === 'string' ? v : 'Проверьте']))); if (!$$('.fld.err', root).length) $('#merr').textContent = errMsg(e); } else $('#merr').textContent = errMsg(e); return false; }
+  } }] });
+}
+
+/* обзор */
+pages.fin = async (_, my) => {
+  const load = async () => {
+    const d = await api('GET', '/fin/overview?month=' + curMonth()); if (stale(my)) return;
+    S.fin.month = d.month; const p = d.pnl, pv = d.prev;
+    const todo = [];
+    if (d.recurring.pending) todo.push(`<a class="list-row" href="#fixed" style="color:inherit"><div><b>Постоянные платежи не проведены: ${d.recurring.pending}</b><div class="muted small">Аренда, коммунальные и др. на ${money(d.recurring.pending_sum)}</div></div><span>›</span></a>`);
+    if (d.payroll.staff && d.payroll.accrued < d.payroll.staff) todo.push(`<a class="list-row" href="#payroll" style="color:inherit"><div><b>Зарплата не начислена</b><div class="muted small">Начислено ${d.payroll.accrued} из ${d.payroll.staff} сотрудников</div></div><span>›</span></a>`);
+    if (d.payroll.to_pay) todo.push(`<a class="list-row" href="#payroll" style="color:inherit"><div><b>Зарплата к выплате: ${money(d.payroll.to_pay)}</b><div class="muted small">Начислена, но ещё не выплачена</div></div><span>›</span></a>`);
+    if (d.tax.estimate > d.tax.paid) todo.push(`<a class="list-row" href="#taxes" style="color:inherit"><div><b>Налог за ${esc(d.tax.label.toLowerCase())}: ~${money(d.tax.estimate - d.tax.paid)}</b><div class="muted small">Оценка по текущим данным, начислено ${money(d.tax.estimate)}, уплачено ${money(d.tax.paid)}</div></div><span>›</span></a>`);
+    if (d.unpaid.length) todo.push(`<a class="list-row" href="#unpaid" data-jump="unpaid" style="color:inherit"><div><b>Клиенты не оплатили: ${d.unpaid.length} зак.</b><div class="muted small">на ${money(d.unpaid.reduce((a, o) => a + o.price, 0))}</div></div><span>›</span></a>`);
+    const line = (l, v, cls = '', b = false) => `<div class="pl ${cls}"><span>${l}</span>${b ? `<b>${signMoney(v)}</b>` : `<span>${signMoney(v)}</span>`}</div>`;
+    view().innerHTML = pageHead('Финансы', 'Выручка считается по выполненным заказам, расходы — по операциям', monthNav(d.label, n => { S.fin.month = addMonth(curMonth(), n); view().innerHTML = skeleton(3); load().catch(e => showError(e, route)); }) + '<a class="btn pri" href="#money">+ Операция</a>') + `
+      <div class="kpis">${kpi('Выручка', money(p.revenue), `${p.orders} зак. · ср. чек ${money(p.avg_check)}<br>${delta(p.revenue, pv.revenue)}`)}${kpi('Расходы', money(p.expenses), delta(p.expenses, pv.expenses, false))}
+        ${kpi('Чистая прибыль', signMoney(p.profit), `маржа ${p.margin}%<br>${delta(p.profit, pv.profit)}`, p.profit < 0 ? 'bad' : 'good')}${kpi('Ожидается', money(d.pipeline.amount), `${d.pipeline.orders} зак. ещё в работе в этом месяце`)}</div>
+      ${todo.length ? `<div class="card" style="padding:4px 18px;margin-bottom:18px"><h2 style="margin:14px 0 4px">Требует внимания</h2>${todo.join('')}</div>` : ''}
+      <div class="card" style="margin-bottom:18px"><div class="row between"><h2>Выручка по дням</h2><span class="muted small">наведите на столбик</span></div>${vbars(d.days.map(x => ({ label: fmtDay(x.day), short: +x.day.slice(8) % 5 === 0 || x.day.slice(8) === '01' ? +x.day.slice(8) : '', value: x.revenue, tip: `${fmtDay(x.day)}: ${money(x.revenue)} · ${x.orders} зак.`, muted: x.day > S.today })))}</div>
+      <div class="two"><div class="card"><h2>Отчёт о прибыли</h2>
+          ${line('Выручка по заказам', p.revenue)}${line('Прочие доходы', p.other_income)}${line('Закуп цветов и материалов', -p.purchases)}${line('Валовая прибыль', p.gross_profit, 'sum', true)}
+          ${line('Зарплата и взносы', -p.payroll)}${line('Налог с дохода', -p.taxes)}${line('Прочие расходы', -p.other_expenses)}${line('Чистая прибыль', p.profit, 'sum total ' + (p.profit < 0 ? 'neg' : 'pos'), true)}
+          ${p.owner_in || p.owner_out ? `<p class="muted small" style="margin-top:10px">Не входит в прибыль: вложения владельца ${money(p.owner_in)}, изъятия ${money(p.owner_out)}</p>` : ''}</div>
+        <div class="card"><h2>Расходы по статьям</h2>${hbars(p.by_category.map(c => ({ label: c.category, value: c.amount })), p.expenses)}</div></div>
+      <div class="two" style="margin-top:18px"><div class="card"><h2>Выручка по каналам</h2>${hbars(d.channels.map(c => ({ label: `${c.channel} · ${c.orders} зак.`, value: c.revenue })), p.revenue)}</div>
+        <div class="card" id="unpaid"><h2>Неоплаченные заказы</h2>${d.unpaid.length ? d.unpaid.map(o => `<a class="list-row" href="#order/${o.id}" style="color:inherit"><div class="grow"><b>№${o.number} · ${esc(o.name)}</b><div class="muted small">${fmtDay(o.due_date)} · ${esc(o.pay)} · ${STATUS[o.status]}</div></div><b>${money(o.price)}</b></a>`).join('') : '<p class="muted">Все выполненные заказы оплачены</p>'}</div></div>`;
+    $('[data-jump]')?.addEventListener('click', e => { e.preventDefault(); $('#unpaid').scrollIntoView({ behavior: 'smooth' }); });
+  };
+  await load();
+};
+
+/* операции */
+function entryModal(kind, after) {
+  const m = S.fin.meta, cats = kind === 'income' ? m.income_cats : m.expense_cats;
+  formModal({ title: kind === 'income' ? 'Новый доход' : 'Новый расход', submit: 'Сохранить', okMsg: 'Операция добавлена',
+    body: `<div class="grid2">${fld('category', 'Статья', `<select id="x-category" data-k="category">${optList(cats)}</select>`)}${fld('amount', 'Сумма, ₸', '<input id="x-amount" data-k="amount" type="number" min="1" inputmode="numeric" placeholder="0">')}
+      ${fld('day', 'Дата', `<input id="x-day" data-k="day" type="date" value="${S.today}">`)}${fld('account', 'Счёт', `<select id="x-account" data-k="account">${optList(m.accounts)}</select>`)}</div>
+      ${fld('note', 'Комментарий', '<input id="x-note" data-k="note" type="text" maxlength="300" placeholder="Поставщик, № счёта…">')}${kind === 'income' ? '<p class="muted small">Выручку по заказам вносить не нужно — она считается автоматически.</p>' : ''}`,
+    onOk: async v => { await api('POST', '/fin/entries', { kind, ...v }); await after(); } });
+}
+const SRC = { recurring: 'постоянный', payroll: 'зарплата', tax: 'налог', stock: 'склад' };
+pages.money = async (_, my) => {
+  const m = await finMeta(); if (stale(my)) return;
+  const f = S.fin;
+  const load = async () => {
+    const qs = new URLSearchParams({ month: curMonth() }); if (f.moneyKind) qs.set('kind', f.moneyKind); if (f.moneyCat) qs.set('category', f.moneyCat);
+    const d = await api('GET', '/fin/entries?' + qs); if (stale(my)) return; f.month = d.month;
+    const cats = f.moneyKind === 'income' ? m.income_cats : f.moneyKind === 'expense' ? m.expense_cats : [...m.expense_cats, ...m.income_cats];
+    view().innerHTML = pageHead('Операции', 'Доходы и расходы студии', monthNav(d.label, n => { f.month = addMonth(curMonth(), n); load().catch(e => showError(e, route)); }) + '<button class="btn" data-add="income">+ Доход</button><button class="btn pri" data-add="expense">+ Расход</button>') + `
+      <div class="toolbar"><div class="chips" id="kinds">${[['', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы']].map(([k, l]) => `<button class="chip ${f.moneyKind === k ? 'on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div>
+        <select id="cat" aria-label="Статья"><option value="">Все статьи</option>${optList(cats, f.moneyCat)}</select><button class="btn sm" id="csv">Скачать CSV</button></div>
+      <div class="kpis small3">${kpi('Доходы (без выручки)', money(d.income))}${kpi('Расходы', money(d.expense))}${kpi('Операций', d.entries.length)}</div>
+      ${d.entries.length ? `<div class="card" style="padding:4px 18px">${d.entries.map(e => `<div class="list-row"><div class="grow"><b>${esc(e.category)}</b> ${SRC[e.source] ? `<span class="badge b-ch">${SRC[e.source]}</span>` : ''}${m.non_pl.includes(e.category) ? ' <span class="badge b-warn">вне прибыли</span>' : ''}<div class="muted small">${fmtDay(e.day)} · ${esc(e.account)}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
+        <b class="${e.kind === 'income' ? 'pos' : ''}" style="white-space:nowrap">${e.kind === 'income' ? '+' : '−'}${money(e.amount)}</b>${e.source === 'payroll' ? '<span style="width:34px"></span>' : `<button class="btn sm ghost" data-del="${e.id}" aria-label="Удалить операцию" title="Удалить">✕</button>`}</div>`).join('')}</div>`
+        : `<div class="card empty"><b>Операций нет</b>Добавьте расход или доход за этот месяц.</div>`}`;
+    view().onclick = async e => {
+      const k = e.target.closest('[data-kind]'), a = e.target.closest('[data-add]'), del = e.target.closest('[data-del]');
+      if (k) { f.moneyKind = k.dataset.kind; f.moneyCat = ''; load().catch(x => toast(errMsg(x), 'bad')); }
+      if (a) entryModal(a.dataset.add, load);
+      if (del) modal({ title: 'Удалить операцию?', body: '<p>Операция исчезнет из отчётов. Это действие нельзя отменить.</p>', actions: [{ label: 'Не удалять' }, { label: 'Удалить', cls: 'coral', onClick: async () => { try { await api('DELETE', '/fin/entries/' + del.dataset.del); toast('Удалено', 'good'); await load(); } catch (x) { toast(errMsg(x), 'bad'); } } }] });
+    };
+    $('#cat').onchange = e => { f.moneyCat = e.target.value; load().catch(x => toast(errMsg(x), 'bad')); };
+    $('#csv').onclick = () => downloadCsv(`operacii-${d.month}.csv`, [['Дата', 'Тип', 'Статья', 'Сумма', 'Счёт', 'Комментарий', 'Источник', 'Кто внёс'], ...d.entries.map(e => [e.day, e.kind === 'income' ? 'Доход' : 'Расход', e.category, e.kind === 'income' ? e.amount : -e.amount, e.account, e.note, SRC[e.source] || 'вручную', e.actor_name])]);
+  };
+  await load();
+};
+
+/* зарплата */
+function staffModal(st, users, after) {
+  const v = st || { name: '', position: '', salary: '', percent: 0, percent_base: 'all', user_id: null, active: true };
+  formModal({ title: st ? 'Сотрудник' : 'Новый сотрудник', submit: 'Сохранить', okMsg: 'Сохранено',
+    body: `<div class="grid2">${fld('name', 'Имя', `<input id="x-name" data-k="name" type="text" maxlength="80" value="${esc(v.name)}">`)}${fld('position', 'Должность', `<input id="x-position" data-k="position" type="text" maxlength="60" value="${esc(v.position)}" placeholder="Флорист">`)}
+      ${fld('salary', 'Оклад в месяц, ₸', `<input id="x-salary" data-k="salary" type="number" min="0" step="1000" inputmode="numeric" value="${v.salary}">`)}${fld('percent', 'Процент, %', `<input id="x-percent" data-k="percent" type="number" min="0" max="100" step="0.5" value="${v.percent}">`)}</div>
+      ${fld('percent_base', 'Процент считается от', `<select id="x-percent_base" data-k="percent_base"><option value="all" ${v.percent_base === 'all' ? 'selected' : ''}>всей выручки студии</option><option value="own" ${v.percent_base === 'own' ? 'selected' : ''}>своих заказов (оформил или собрал)</option></select>`)}
+      ${fld('user_id', 'Аккаунт в CRM', `<select id="x-user_id" data-k="user_id"><option value="">— без входа в систему —</option>${users.map(u => `<option value="${u.id}" ${u.id === v.user_id ? 'selected' : ''}>${esc(u.name)} (${ROLE_RU[u.role].toLowerCase()})</option>`).join('')}</select>`, 'Нужен, чтобы считать процент от своих заказов')}
+      ${st ? `<label class="chk ${v.active ? 'on' : ''}" style="min-height:0"><input type="checkbox" data-k="active" ${v.active ? 'checked' : ''}><span>Работает (включать в ведомость)</span></label>` : ''}`,
+    onOk: async x => { x.user_id = x.user_id || null; await api(st ? 'PATCH' : 'POST', '/fin/staff' + (st ? '/' + st.id : ''), x); await after(); } });
+}
+pages.payroll = async (_, my) => {
+  const m = await finMeta(); if (stale(my)) return;
+  const load = async () => {
+    const [d, sd] = await Promise.all([api('GET', '/fin/payroll?month=' + curMonth()), api('GET', '/fin/staff')]); if (stale(my)) return;
+    S.fin.month = d.month;
+    const editable = d.rows.filter(r => r.status !== 'paid');
+    const ST = { draft: '<span class="badge b-ch">черновик</span>', accrued: '<span class="badge b-warn">начислено</span>', paid: '<span class="badge b-ready">выплачено</span>' };
+    const num = (r, k) => r.status === 'paid' ? money(r[k]) : `<input class="cell" type="number" min="0" step="1000" inputmode="numeric" data-sid="${r.staff_id}" data-c="${k}" value="${r[k] || ''}" placeholder="0" aria-label="${k === 'extra' ? 'Премия' : 'Удержание'}: ${esc(r.name)}">`;
+    view().innerHTML = pageHead('Зарплата', `Выручка за месяц: ${money(d.revenue)}. Налоги по ставкам из раздела «Налоги»`, monthNav(d.label, n => { S.fin.month = addMonth(curMonth(), n); load().catch(e => showError(e, route)); })) + `
+      <div class="kpis">${kpi('Начислено (gross)', money(d.totals.gross))}${kpi('На руки', money(d.totals.net))}${kpi('Налоги и взносы', money(d.totals.withheld + d.totals.employer), `удержано ${money(d.totals.withheld)} · работодатель ${money(d.totals.employer)}`)}${kpi('Стоимость для студии', money(d.totals.cost))}</div>
+      <div class="card" style="margin-bottom:18px"><div class="row between wrap" style="margin-bottom:10px"><h2 style="margin:0">Ведомость</h2>${editable.length ? '<button class="btn pri" id="accrue">Начислить / пересчитать</button>' : ''}</div>
+      ${d.rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Сотрудник</th><th>Оклад</th><th>Процент</th><th>Премия</th><th>Удержание</th><th>Начислено</th><th>Налоги</th><th>На руки</th><th>Статус</th><th></th></tr></thead><tbody>
+        ${d.rows.map(r => `<tr><td><b>${esc(r.name)}</b><div class="muted small">${esc(r.position)}</div></td><td>${money(r.base)}</td><td title="${r.bonus_base != null ? 'от ' + money(r.bonus_base) : ''}">${money(r.bonus)}${r.staff?.percent ? `<div class="muted small">${r.staff.percent}% ${r.staff.percent_base === 'own' ? 'своих' : 'всех'}</div>` : ''}</td>
+          <td>${num(r, 'extra')}</td><td>${num(r, 'penalty')}</td><td>${money(r.gross)}</td><td title="ИПН ${money(r.ipn)}, ОПВ ${money(r.opv)}, ВОСМС ${money(r.vosms)}; работодатель: ОПВР ${money(r.opvr)}, СО ${money(r.so)}, ООСМС ${money(r.oosms)}">${money(r.withheld + r.employer)}</td><td><b>${money(r.net)}</b></td><td>${ST[r.status]}</td>
+          <td class="nowrap">${r.status === 'accrued' ? `<button class="btn sm pri" data-pay="${r.id}">Выплатить</button> <button class="btn sm ghost" data-unacc="${r.id}" title="Удалить начисление" aria-label="Удалить начисление">✕</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div><p class="muted small" style="margin-top:8px">Наведите на сумму налогов, чтобы увидеть ИПН, ОПВ, ВОСМС и взносы работодателя. Выплата создаёт расходы «Зарплата» и «Налоги и взносы с ФОТ».</p>`
+        : '<div class="empty"><b>В ведомости никого нет</b>Добавьте сотрудников ниже.</div>'}</div>
+      <div class="card"><div class="row between"><h2>Сотрудники</h2><button class="btn sm" id="addStaff">+ Сотрудник</button></div>
+        ${sd.staff.map(s => `<div class="list-row"><div class="grow"><b>${esc(s.name)}</b> ${s.active ? '' : '<span class="badge b-cancelled">Не работает</span>'}<div class="muted small">${esc(s.position || '—')} · оклад ${money(s.salary)}${s.percent ? ` + ${s.percent}% ${s.percent_base === 'own' ? 'от своих заказов' : 'от выручки'}` : ''}</div></div><button class="btn sm" data-edit="${s.id}">Изменить</button></div>`).join('') || '<p class="muted">Пока никого</p>'}</div>`;
+    view().onclick = async e => {
+      const pay = e.target.closest('[data-pay]'), un = e.target.closest('[data-unacc]'), ed = e.target.closest('[data-edit]');
+      if (e.target.closest('#addStaff')) staffModal(null, sd.users, load);
+      if (ed) staffModal(sd.staff.find(s => s.id === ed.dataset.edit), sd.users, load);
+      if (pay) { const r = d.rows.find(x => x.id === pay.dataset.pay); formModal({ title: `Выплата: ${r.name}`, submit: 'Выплатить', okMsg: 'Зарплата выплачена',
+        body: `<p style="margin-bottom:12px">На руки <b>${money(r.net)}</b>, налоги и взносы <b>${money(r.withheld + r.employer)}</b>.</p><div class="grid2">${fld('day', 'Дата выплаты', `<input id="x-day" data-k="day" type="date" value="${S.today}">`)}${fld('account', 'Со счёта', `<select id="x-account" data-k="account">${optList(m.accounts, 'Расчётный счёт')}</select>`)}</div>`,
+        onOk: async v => { await api('POST', `/fin/payroll/${r.id}/pay`, v); await load(); } }); }
+      if (un) { busy(un, true); try { await api('DELETE', '/fin/payroll/' + un.dataset.unacc); toast('Начисление удалено', 'good'); await load(); } catch (x) { busy(un, false); toast(errMsg(x), 'bad'); } }
+      if (e.target.closest('#accrue')) {
+        const b = $('#accrue'); busy(b, true, 'Считаем…');
+        const items = editable.map(r => ({ staff_id: r.staff_id, extra: $(`[data-sid="${r.staff_id}"][data-c="extra"]`)?.value || 0, penalty: $(`[data-sid="${r.staff_id}"][data-c="penalty"]`)?.value || 0, note: r.note || '' }));
+        try { const res = await api('POST', '/fin/payroll/accrue', { month: d.month, items }); toast(`Начислено: ${res.accrued}`, 'good'); await load(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
+      }
+    };
+  };
+  await load();
+};
+
+/* постоянные расходы */
+function recurringModal(it, after) {
+  const m = S.fin.meta, v = it || { name: '', category: 'Аренда', amount: '', pay_day: 5, account: 'Расчётный счёт', active: true };
+  formModal({ title: it ? 'Постоянный платёж' : 'Новый постоянный платёж', submit: 'Сохранить', okMsg: 'Сохранено',
+    body: `${fld('name', 'Название', `<input id="x-name" data-k="name" type="text" maxlength="80" value="${esc(v.name)}" placeholder="Аренда помещения">`)}<div class="grid2">${fld('category', 'Статья', `<select id="x-category" data-k="category">${optList(m.expense_cats, v.category)}</select>`)}
+      ${fld('amount', 'Сумма в месяц, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" inputmode="numeric" value="${v.amount}">`)}${fld('pay_day', 'День оплаты', `<input id="x-pay_day" data-k="pay_day" type="number" min="1" max="28" value="${v.pay_day}">`)}${fld('account', 'Счёт', `<select id="x-account" data-k="account">${optList(m.accounts, v.account)}</select>`)}</div>
+      ${it ? `<label class="chk ${v.active ? 'on' : ''}" style="min-height:0"><input type="checkbox" data-k="active" ${v.active ? 'checked' : ''}><span>Действует</span></label>` : ''}`,
+    onOk: async x => { await api(it ? 'PATCH' : 'POST', '/fin/recurring' + (it ? '/' + it.id : ''), x); await after(); } });
+}
+pages.fixed = async (_, my) => {
+  await finMeta(); if (stale(my)) return;
+  const load = async () => {
+    const d = await api('GET', '/fin/recurring?month=' + curMonth()); if (stale(my)) return; S.fin.month = d.month;
+    const pending = d.items.filter(i => i.active && !i.posted_id);
+    view().innerHTML = pageHead('Постоянные расходы', `Аренда, коммунальные, связь — проводятся в расходы раз в месяц. В месяц: ${money(d.total)}`, monthNav(d.label, n => { S.fin.month = addMonth(curMonth(), n); load().catch(e => showError(e, route)); }) + '<button class="btn" id="addRec">+ Платёж</button>' + (pending.length ? `<button class="btn pri" id="postAll">Провести все (${pending.length})</button>` : '')) +
+      (d.items.length ? `<div class="card" style="padding:4px 18px">${d.items.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${!i.active ? '<span class="badge b-cancelled">Не действует</span>' : i.posted_id ? '<span class="badge b-ready">Проведён</span>' : '<span class="badge b-warn">Не проведён</span>'}<div class="muted small">${esc(i.category)} · ${i.pay_day} числа · ${esc(i.account)}</div></div>
+        <b style="white-space:nowrap">${money(i.amount)}</b><div class="row">${i.active && !i.posted_id ? `<button class="btn sm pri" data-post="${i.id}">Провести</button>` : ''}<button class="btn sm" data-edit="${i.id}">Изменить</button></div></div>`).join('')}</div>`
+        : '<div class="card empty"><b>Постоянных платежей нет</b>Добавьте аренду, коммунальные услуги, связь.</div>');
+    view().onclick = async e => {
+      const p = e.target.closest('[data-post]'), ed = e.target.closest('[data-edit]');
+      if (e.target.closest('#addRec')) recurringModal(null, load);
+      if (ed) recurringModal(d.items.find(i => i.id === ed.dataset.edit), load);
+      if (p) { busy(p, true); try { await api('POST', `/fin/recurring/${p.dataset.post}/post`, { month: d.month }); toast('Проведено в расходы', 'good'); await load(); } catch (x) { busy(p, false); toast(errMsg(x), 'bad'); } }
+      if (e.target.closest('#postAll')) { const b = $('#postAll'); busy(b, true); try { const r = await api('POST', '/fin/recurring/post-all', { month: d.month }); toast(`Проведено: ${r.posted} на ${money(r.amount)}`, 'good'); await load(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); } }
+    };
+  };
+  await load();
+};
+
+/* налоги */
+const SET_FIELDS = [['income_tax_rate', 'Ставка налога с дохода, %'], ['mrp', 'МРП, ₸'], ['mzp', 'МЗП, ₸'], ['ipn', 'ИПН, %'], ['opv', 'ОПВ, %'], ['vosms', 'ВОСМС, %'], ['deduction_mrp', 'Вычет по ИПН, МРП'], ['opvr', 'ОПВР, %'], ['so', 'СО, %'], ['oosms', 'ООСМС, %']];
+pages.taxes = async (_, my) => {
+  const m = await finMeta(); if (stale(my)) return;
+  const f = S.fin;
+  const load = async () => {
+    const d = await api('GET', `/fin/taxes?period=${f.taxPeriod}&ref=${f.taxRef || S.today}`); if (stale(my)) return;
+    const pt = d.payroll, st = d.settings;
+    const kv = (k, v) => `<div class="pl"><span>${k}</span><span>${v}</span></div>`;
+    view().innerHTML = pageHead('Налоги', esc(d.regime_ru), monthNav(d.label, n => { f.taxRef = n < 0 ? d.prev_ref : d.next_ref; load().catch(e => showError(e, route)); })) + `
+      <div class="toolbar"><div class="chips" id="per">${[['month', 'Месяц'], ['quarter', 'Квартал'], ['half', 'Полугодие'], ['year', 'Год']].map(([k, l]) => `<button class="chip ${f.taxPeriod === k ? 'on' : ''}" data-p="${k}">${l}</button>`).join('')}</div></div>
+      <div class="kpis">${kpi(d.regime === 'simplified' ? 'Доход (база)' : 'Прибыль (база)', money(d.base), `выручка ${money(d.revenue)}`)}${kpi(`Налог ${d.rate}%`, money(d.tax))}${kpi('Уплачено', money(d.paid))}${kpi('К уплате', money(d.due), '', d.due ? 'bad' : 'good')}</div>
+      <div class="two"><div class="stack"><div class="card"><div class="row between"><h2>Налог с дохода</h2>${d.due ? '<button class="btn sm pri" id="payTax">Отметить уплату</button>' : ''}</div>
+          ${kv('Режим', esc(d.regime_ru))}${kv('База за период', money(d.base))}${kv('Ставка', d.rate + '%')}${kv('Начислено', money(d.tax))}${kv('Уплачено', money(d.paid))}<div class="pl sum total"><span>Осталось уплатить</span><b>${money(d.due)}</b></div></div>
+        <div class="card"><h2>С зарплаты за период</h2>${kv('Фонд оплаты труда', money(pt.gross))}${kv('ИПН', money(pt.ipn))}${kv('ОПВ', money(pt.opv))}${kv('ВОСМС', money(pt.vosms))}${kv('ОПВР (работодатель)', money(pt.opvr))}${kv('СО (работодатель)', money(pt.so))}${kv('ООСМС (работодатель)', money(pt.oosms))}
+          <div class="pl sum total"><span>Всего</span><b>${money(pt.total)}</b></div><p class="muted small" style="margin-top:8px">Уплачено при выплате зарплаты: ${money(pt.paid)}</p></div>
+        <div class="card"><h2>Сроки</h2><ul class="deadl">${d.deadlines.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+        <div class="card"><h2>Ставки и показатели</h2><p class="muted small" style="margin-bottom:12px">По умолчанию — ориентир на 2026 год. Сверьте с бухгалтером: ставку упрощёнки может менять местный маслихат.</p>
+          <form id="sf" novalidate>${fld('regime', 'Режим налогообложения', `<select id="x-regime" name="regime">${Object.entries(m.regimes).map(([k, l]) => `<option value="${k}" ${st.regime === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`)}
+          <div class="grid2">${SET_FIELDS.map(([k, l]) => fld(k, l, `<input id="x-${k}" name="${k}" type="number" step="any" min="0" value="${st[k]}">`, `по умолчанию ${m.defaults[k]}`)).join('')}</div>
+          <div class="row wrap"><button class="btn pri" type="submit">Сохранить ставки</button><button class="btn ghost" type="button" id="reset">Вернуть по умолчанию</button></div></form></div></div>`;
+    $('#per').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { f.taxPeriod = b.dataset.p; load().catch(x => toast(errMsg(x), 'bad')); } };
+    const save = async body => { const r = await api('PATCH', '/fin/settings', body); S.fin.meta.settings = r.settings; toast('Ставки сохранены', 'good'); await load(); };
+    $('#sf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#sf'), {}); const b = $('button[type=submit]', e.target); busy(b, true); try { await save(Object.fromEntries(new FormData(e.target))); } catch (x) { busy(b, false); if (x.fields) fieldErrors($('#sf'), x.fields); toast(errMsg(x), 'bad'); } };
+    $('#reset').onclick = () => save(m.defaults).catch(x => toast(errMsg(x), 'bad'));
+    $('#payTax')?.addEventListener('click', () => formModal({ title: `Уплата налога: ${d.label.toLowerCase()}`, submit: 'Сохранить', okMsg: 'Уплата отмечена, расход добавлен',
+      body: `<div class="grid2">${fld('amount', 'Сумма, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" value="${d.due}">`)}${fld('day', 'Дата', `<input id="x-day" data-k="day" type="date" value="${S.today}">`)}</div>${fld('account', 'Со счёта', `<select id="x-account" data-k="account">${optList(m.accounts, 'Расчётный счёт')}</select>`)}`,
+      onOk: async v => { await api('POST', '/fin/taxes/pay', { period: f.taxPeriod, ref: d.start, ...v }); await load(); } }));
+  };
+  await load();
+};
+
+/* отчёты */
+pages.reports = async (_, my) => {
+  const load = async () => {
+    const year = S.fin.year || +S.today.slice(0, 4);
+    const d = await api('GET', '/fin/report?year=' + year); if (stale(my)) return;
+    const t = d.total, MS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+    const COLS = [['orders', 'Заказы', false], ['revenue', 'Выручка'], ['other_income', 'Прочие доходы'], ['purchases', 'Закуп'], ['payroll', 'ФОТ'], ['taxes', 'Налоги'], ['other_expenses', 'Прочие'], ['expenses', 'Все расходы'], ['profit', 'Прибыль'], ['margin', 'Маржа']];
+    const cell = (r, k, isMoney) => k === 'margin' ? `${r.margin}%` : isMoney === false ? r[k] : k === 'profit' ? `<span class="${r.profit < 0 ? 'neg' : ''}">${signMoney(r.profit)}</span>` : money(r[k]);
+    view().innerHTML = pageHead('Отчёты', 'Прибыль и убытки по месяцам', monthNav(`${year} год`, n => { S.fin.year = year + n; load().catch(e => showError(e, route)); }) + '<button class="btn" id="csvPl">P&L в CSV</button><button class="btn" id="csvOps">Операции за год</button>') + `
+      <div class="kpis">${kpi('Выручка за год', money(t.revenue), `${t.orders} заказов`)}${kpi('Расходы', money(t.expenses))}${kpi('Чистая прибыль', signMoney(t.profit), `маржа ${t.margin}%`, t.profit < 0 ? 'bad' : 'good')}${kpi('Изъято владельцем', money(t.owner_out))}</div>
+      <div class="card" style="margin-bottom:18px"><div class="row between"><h2>Чистая прибыль по месяцам</h2><span class="muted small">зелёный — прибыль, красный — убыток</span></div>${vbars(d.months.map((r, i) => ({ label: r.label, short: MS[i], value: r.profit, muted: r.future, tip: `${r.label}: прибыль ${signMoney(r.profit)} · выручка ${money(r.revenue)} · расходы ${money(r.expenses)}` })), { signed: true })}</div>
+      <div class="card" style="margin-bottom:18px"><h2>Отчёт о прибыли и убытках</h2><div class="tbl-wrap"><table class="tbl num"><thead><tr><th>Месяц</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead>
+        <tbody>${d.months.filter(r => r.orders || r.revenue || r.expenses || r.other_income || r.month === S.today.slice(0, 7)).map(r => `<tr><td>${esc(r.label)}</td>${COLS.map(([k, , mm]) => `<td>${cell(r, k, mm)}</td>`).join('')}</tr>`).join('')}</tbody>
+        <tfoot><tr><td>Итого</td>${COLS.map(([k, , mm]) => `<td>${cell(t, k, mm)}</td>`).join('')}</tr></tfoot></table></div></div>
+      <div class="two"><div class="card"><h2>Выручка по каналам за год</h2>${hbars(d.channels.map(c => ({ label: `${c.channel} · ${c.orders} зак.`, value: c.revenue })), t.revenue)}</div>
+        <div class="card"><h2>Расходы по статьям за год</h2>${hbars(t.by_category.map(c => ({ label: c.category, value: c.amount })), t.expenses)}</div></div>`;
+    $('#csvPl').onclick = () => downloadCsv(`pnl-${year}.csv`, [['Месяц', ...COLS.map(c => c[1])], ...[...d.months, { ...t, label: 'Итого' }].map(r => [r.label, ...COLS.map(([k]) => r[k])])]);
+    $('#csvOps').onclick = async () => { try { const x = await api('GET', `/fin/export?from=${year}-01-01&to=${year}-12-31`); downloadCsv(`operacii-${year}.csv`, [['Дата', 'Тип', 'Статья', 'Сумма', 'Счёт', 'Комментарий', 'Кто внёс'], ...x.entries.map(e => [e.day, e.kind === 'income' ? 'Доход' : 'Расход', e.category, e.kind === 'income' ? e.amount : -e.amount, e.account, e.note, e.actor_name])]); } catch (e) { toast(errMsg(e), 'bad'); } };
+  };
+  await load();
+};
+
+/* всплывающие подсказки для графиков (мышь и клавиатура) */
+(() => {
+  let tip;
+  const show = el => { if (!tip) { tip = document.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip); }
+    tip.textContent = el.dataset.tip; tip.hidden = false; const r = el.getBoundingClientRect(), w = tip.offsetWidth;
+    tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px'; tip.style.top = (r.top + scrollY - tip.offsetHeight - 8) + 'px'; };
+  const hide = () => { if (tip) tip.hidden = true; };
+  document.addEventListener('mouseover', e => { const el = e.target.closest('[data-tip]'); el ? show(el) : hide(); });
+  document.addEventListener('focusin', e => { const el = e.target.closest('[data-tip]'); el ? show(el) : hide(); });
+  window.addEventListener('scroll', hide, { passive: true });
+  window.addEventListener('hashchange', hide);
+})();
 
 /* ---------- запуск ---------- */
 (async function boot() {

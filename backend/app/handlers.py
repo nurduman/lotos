@@ -55,8 +55,8 @@ def route(method, path, roles=None, auth=True):
     return deco
 
 
-MANAGER = ("manager",)
-ANY = ("manager", "florist")
+MANAGER = ("manager", "director")  # директор может всё, что менеджер
+ANY = ("manager", "florist", "director")
 
 
 def need(body: dict, *keys):
@@ -166,8 +166,8 @@ async def demo_login(c: Ctx):
     if not c.settings.demo_mode:
         raise ApiError(403, "demo_off", "Демо-вход отключён")
     role = c.body.get("role")
-    if role not in ("manager", "florist"):
-        raise ApiError(422, "validation", "Выберите роль", {"role": "manager или florist"})
+    if role not in ("manager", "florist", "director"):
+        raise ApiError(422, "validation", "Выберите роль", {"role": "manager, florist или director"})
     from .seed import ensure_demo
     await ensure_demo(c.s, c.settings, c.today)
     u = await repo.auth_demo(c.s, role)
@@ -199,7 +199,7 @@ async def register(c: Ctx):
         raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
     h = await asyncio.to_thread(hash_password, pw)
     r = await repo.register_studio(c.s, studio, email, name, h)
-    u = {"id": r["user_id"], "tenant_id": r["tenant_id"], "name": name, "role": "manager", "email": email}
+    u = {"id": r["user_id"], "tenant_id": r["tenant_id"], "name": name, "role": "director", "email": email}
     return 201, _login_result(c, u, studio, False)
 
 
@@ -315,7 +315,7 @@ async def order_get(c: Ctx):
     events = await repo.order_events(c.s, o["id"])
     unread, unsent = split_changes(events, o)
     return {"order": order_view(o, role), "events": events_view(events, role),
-            "unread_changes": events_view(unread, role), "unsent_changes": unsent if role == "manager" else []}
+            "unread_changes": events_view(unread, role), "unsent_changes": unsent if role != "florist" else []}
 
 
 @route("PATCH", "/api/orders/{id}", roles=MANAGER)
@@ -479,6 +479,8 @@ async def stock_receive(c: Ctx):
     row = await repo.stock_change(c.s, c.tid, c.user, uuid_ok(c.params["id"]), q, "receive", str(c.body.get("reason") or "Приход")[:100])
     if not row:
         raise ApiError(404, "not_found", "Позиция не найдена")
+    from .handlers_fin import stock_purchase  # сумма закупа сразу попадает в расходы
+    await stock_purchase(c, row["name"], q, row["unit"], c.body.get("cost"))
     return {"item": row}
 
 
@@ -514,8 +516,10 @@ async def team_add(c: Ctx):
     name, email, pw = str(c.body["name"]).strip(), str(c.body["email"]).strip().lower(), str(c.body["password"])
     role = c.body.get("role", "florist")
     errs = {}
-    if role not in ("manager", "florist"):
-        errs["role"] = "Роль: manager или florist"
+    if role not in ("manager", "florist", "director"):
+        errs["role"] = "Роль: manager, florist или director"
+    elif role == "director" and c.user["role"] != "director":
+        errs["role"] = "Добавить директора может только директор"
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 200:
         errs["email"] = "Введите почту, например name@mail.kz"
     if len(pw) < 8:
@@ -535,6 +539,9 @@ async def team_active(c: Ctx):
     uid = uuid_ok(c.params["id"])
     if uid == c.user["id"]:
         raise ApiError(409, "self", "Нельзя отключить самого себя")
+    target = next((u for u in await repo.list_team(c.s) if u["id"] == uid), None)
+    if target and target["role"] == "director" and c.user["role"] != "director":
+        raise ApiError(403, "forbidden", "Отключить директора может только директор")
     row = await repo.set_user_active(c.s, uid, bool(c.body.get("active")))
     if not row:
         raise ApiError(404, "not_found", "Сотрудник не найден")

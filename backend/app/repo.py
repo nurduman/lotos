@@ -171,7 +171,7 @@ async def stock_moves(s, limit=80):
 
 # ---------- команда ----------
 async def list_team(s):
-    return await s.fetch("SELECT id, name, email, role, active FROM users ORDER BY role, name")
+    return await s.fetch("SELECT id, name, email, role, active FROM users ORDER BY array_position(ARRAY['director','manager','florist'], role), name")
 
 
 async def add_user(s, tid, email, name, role, pw_hash):
@@ -192,6 +192,6 @@ async def auth_demo(s, role):
     return await s.one("SELECT * FROM auth_demo_user(:r)", {"r": role})
 
 
-async def register_studio(s, studio, email, name, pw_hash, demo=False):
-    return await s.one("SELECT * FROM register_studio(CAST(:s AS text), CAST(:e AS text), CAST(:n AS text), CAST(:h AS text), CAST(:d AS text)::boolean)",
-                       {"s": studio, "e": email, "n": name, "h": pw_hash, "d": demo})
+async def register_studio(s, studio, email, name, pw_hash, demo=False, role="director"):
+    return await s.one("SELECT * FROM register_studio(CAST(:s AS text), CAST(:e AS text), CAST(:n AS text), CAST(:h AS text), CAST(:d AS text)::boolean, CAST(:r AS text))",
+                       {"s": studio, "e": email, "n": name, "h": pw_hash, "d": demo, "r": role})
