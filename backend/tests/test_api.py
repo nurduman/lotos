@@ -253,7 +253,7 @@ def test_register_studio_isolation(server, mgr):
     d = (today(server) + timedelta(days=1)).isoformat()
     o = anon.post("/api/orders", {"name": "К", "phone": "+77010009999", "addr": "ул. Х 1", "due_date": d, "due_time": "12:00", "items": "Розы"}, expect=201).json()["order"]
     assert o["number"] == 1001
-    assert anon.get("/api/team").json()["users"][0]["role"] == "manager"
+    assert anon.get("/api/team").json()["users"][0]["role"] == "director"  # владелец студии — директор
 
 
 def test_events_log(server, mgr):
