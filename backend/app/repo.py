@@ -52,7 +52,7 @@ async def order_events(s, oid):
 async def recent_events(s, limit=100):
     return await s.fetch(
         "SELECT e.id, e.at, e.actor_name, e.kind, e.text, e.changes, e.order_id, o.number "
-        "FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id ORDER BY e.at DESC, e.id DESC LIMIT CAST(:l AS int)",
+        "FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id ORDER BY e.at DESC, e.id DESC LIMIT CAST(:l AS text)::int",
         {"l": limit})
 
 
@@ -166,7 +166,7 @@ async def stock_item(s, item_id):
 
 async def stock_moves(s, limit=80):
     return await s.fetch("SELECT m.id, m.at, m.delta, m.kind, m.reason, m.actor_name, i.name AS item, i.unit "
-                         "FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id ORDER BY m.at DESC, m.id DESC LIMIT CAST(:l AS int)", {"l": limit})
+                         "FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id ORDER BY m.at DESC, m.id DESC LIMIT CAST(:l AS text)::int", {"l": limit})
 
 
 # ---------- команда ----------
