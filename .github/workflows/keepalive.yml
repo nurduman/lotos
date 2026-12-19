@@ -1,0 +1,32 @@
+# Не даёт бесплатному сервису Render уснуть: Render усыпляет его после 15 минут без запросов,
+# и первый посетитель потом ждёт до минуты или видит 502.
+# GitHub запускает расписание с задержкой (иногда на 10–15 минут), поэтому интервал 5 минут — с запасом.
+name: Не давать сервису уснуть
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      URL: https://lotos-crm.onrender.com/api/health
+    steps:
+      - name: Запрос к /api/health
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 "$URL" || true)
+            echo "Попытка $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 20
+          done
+          echo "::warning::Сервис не ответил 200 за три попытки"
