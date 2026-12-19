@@ -49,7 +49,7 @@ async def pipeline(s, a, b) -> dict:
 async def unpaid_orders(s, limit=30):
     return await s.fetch(
         "SELECT id, number, name, phone, due_date, price, pay, status FROM orders "
-        "WHERE status IN ('done','delivery','ready') AND pay <> 'Оплачено' AND price > 0 ORDER BY due_date, number LIMIT CAST(:l AS int)", {"l": limit})
+        "WHERE status IN ('done','delivery','ready') AND pay <> 'Оплачено' AND price > 0 ORDER BY due_date, number LIMIT CAST(:l AS text)::int", {"l": limit})
 
 
 async def own_revenue(s, user_id, a, b) -> int:
@@ -67,7 +67,7 @@ async def list_entries(s, a, b, kind=None, category=None, limit=1000):
     return await s.fetch(
         f"SELECT {ENTRY_COLS} FROM fin_entries e WHERE e.day BETWEEN CAST(:a AS text)::date AND CAST(:b AS text)::date "
         "AND (CAST(:k AS text) IS NULL OR e.kind = CAST(:k AS text)) AND (CAST(:c AS text) IS NULL OR e.category = CAST(:c AS text)) "
-        "ORDER BY e.day DESC, e.created_at DESC LIMIT CAST(:l AS int)", {"a": a, "b": b, "k": kind, "c": category, "l": limit})
+        "ORDER BY e.day DESC, e.created_at DESC LIMIT CAST(:l AS text)::int", {"a": a, "b": b, "k": kind, "c": category, "l": limit})
 
 
 async def entries_by_month(s, a, b):
