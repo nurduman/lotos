@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import repo
 from .config import Settings
-from .domain import rules
+from .domain import experiments, rules
 from .errors import ApiError, Conflict
 from .security import hash_password, make_token, verify_password
 
@@ -130,21 +130,25 @@ async def config(c: Ctx):
 _attempts: dict[str, list[float]] = {}
 
 
-def _throttle(key: str, limit=10, window=300):
+def _throttle(key: str, limit=10, window=300, msg="Слишком много попыток входа. Подождите несколько минут."):
     now = time.time()
     hits = [t for t in _attempts.get(key, []) if now - t < window]
     if len(hits) >= limit:
-        raise ApiError(429, "too_many", "Слишком много попыток входа. Подождите несколько минут.")
+        raise ApiError(429, "too_many", msg)
     hits.append(now)
     _attempts[key] = hits
     if len(_attempts) > 5000:
         _attempts.clear()
 
 
-def _login_result(c: Ctx, u: dict, tenant_name: str, is_demo: bool):
+def tenant_view(t: dict) -> dict:
+    return {"name": t["name"], "is_demo": t["is_demo"], "features": experiments.features(t["id"], t.get("features"))}
+
+
+def _login_result(c: Ctx, u: dict, t: dict):
     token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours)
     return {"token": token, "user": {"id": u["id"], "name": u["name"], "role": u["role"], "email": u["email"]},
-            "tenant": {"name": tenant_name, "is_demo": is_demo}}
+            "tenant": tenant_view(t)}
 
 
 @route("POST", "/api/auth/login", auth=False)
@@ -158,7 +162,7 @@ async def login(c: Ctx):
         raise ApiError(401, "bad_credentials", "Неверная почта или пароль")
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
-    return _login_result(c, u, t["name"], t["is_demo"])
+    return _login_result(c, u, t)
 
 
 @route("POST", "/api/auth/demo", auth=False)
@@ -175,7 +179,7 @@ async def demo_login(c: Ctx):
         raise ApiError(503, "demo_missing", "Демо-данные не готовы, попробуйте ещё раз")
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
-    return _login_result(c, u, t["name"], t["is_demo"])
+    return _login_result(c, u, t)
 
 
 @route("POST", "/api/auth/register", auth=False)
@@ -200,13 +204,29 @@ async def register(c: Ctx):
     h = await asyncio.to_thread(hash_password, pw)
     r = await repo.register_studio(c.s, studio, email, name, h)
     u = {"id": r["user_id"], "tenant_id": r["tenant_id"], "name": name, "role": "director", "email": email}
-    return 201, _login_result(c, u, studio, False)
+    await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
+    t = await repo.tenant_info(c.s, u["tenant_id"])
+    feats = experiments.features(t["id"], t["features"])
+    await repo.track(c.s, t["id"], u["id"], "studio_registered", {e: feats[e] for e in experiments.EXPERIMENTS})
+    return 201, _login_result(c, u, t)
 
 
 @route("GET", "/api/me", roles=ANY)
 async def me(c: Ctx):
     t = await repo.tenant_info(c.s, c.tid)
-    return {"user": {k: c.user[k] for k in ("id", "name", "role", "email")}, "tenant": {"name": t["name"], "is_demo": t["is_demo"]}}
+    return {"user": {k: c.user[k] for k in ("id", "name", "role", "email")}, "tenant": tenant_view(t)}
+
+
+@route("POST", "/api/track", roles=ANY)
+async def track(c: Ctx):
+    """Продуктовое событие из интерфейса. Только имена и свойства из белого списка, без данных заказов."""
+    _throttle(f"track|{c.user['id']}", limit=300, window=3600, msg="Слишком много событий")
+    try:
+        props = experiments.clean_event(c.body.get("name"), c.body.get("props"))
+    except experiments.BadEvent as e:
+        raise ApiError(422, "validation", "Неизвестное событие", {"event": str(e)})
+    await repo.track(c.s, c.tid, c.user["id"], c.body["name"], props)
+    return {"ok": True}
 
 
 # ---------------- заказы ----------------
@@ -244,6 +264,8 @@ async def orders_parse(c: Ctx):
     if not text.strip():
         raise ApiError(422, "validation", "Вставьте сообщение клиента", {"message": "Пусто"})
     res = rules.parse_message(text, c.today)
+    t = await repo.tenant_info(c.s, c.tid)
+    version = "v2" if experiments.features(c.tid, t["features"])["parse_v2"] else "v1"
     client = str(c.body.get("client") or "").strip()[:120]
     if client:
         res["fields"].setdefault("name", client)
@@ -258,6 +280,9 @@ async def orders_parse(c: Ctx):
             if "name" not in res["fields"]:
                 res["fields"]["name"], res["tags"]["name"] = found[0]["name"], "check"
                 res["missing"] = [k for k in res["missing"] if k != "name"]
+    # для Э1: что нашёл разбор (названия полей и метки, значения — только как HMAC до сохранения заказа)
+    res["parse_id"] = await repo.parse_log_add(c.s, c.tid, c.user["id"], version, res["tags"], res["missing"],
+                                               experiments.digests(c.settings.jwt_secret, res["fields"]))
     return res
 
 
@@ -296,7 +321,24 @@ async def orders_create(c: Ctx):
     if c.body.get("send"):
         await _send(c, o, "Отправлен флористу")
         o = await repo.get_order(c.s, oid)
+    await _measure_create(c, oid, clean)
     return 201, {"order": order_view(o, "manager")}
+
+
+async def _measure_create(c: Ctx, oid: str, clean: dict):
+    """Э1 и Э2: связываем заказ с разбором и с формой, из которой его сохранили."""
+    props = {"send": bool(c.body.get("send"))}
+    fid = experiments.form_id(c.body.get("form_id"))
+    if fid:
+        props["form_id"] = fid
+    pid = c.body.get("parse_id")
+    if isinstance(pid, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", pid):
+        row = await repo.parse_log_open(c.s, pid)
+        if row:
+            kept, changed = experiments.compare(row["digests"], clean, c.settings.jwt_secret)
+            await repo.parse_log_link(c.s, pid, oid, kept, changed)
+            props.update(parse_id=pid, kept=len(kept), changed=len(changed))
+    await repo.track(c.s, c.tid, c.user["id"], "order_saved", props)
 
 
 async def _load(c: Ctx, oid: str, lock=False) -> dict:
@@ -336,6 +378,11 @@ async def order_patch(c: Ctx):
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
     await repo.add_event(c.s, c.tid, o["id"], c.user, "edit", ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
+    eprops = {"order_id": o["id"], "fields": sorted(d["field"] for d in diff)}
+    fid = experiments.form_id(c.body.get("form_id"))
+    if fid:
+        eprops["form_id"] = fid
+    await repo.track(c.s, c.tid, c.user["id"], "order_edited", eprops)
     notified = False
     florist_relevant = any(d["field"] in rules.FLORIST_FIELDS for d in diff)
     if c.body.get("notify") and o["sent_rev"] > 0 and o["status"] in ("assembling", "ready") and florist_relevant:

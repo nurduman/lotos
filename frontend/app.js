@@ -112,6 +112,20 @@ async function api(method, path, body, { timeout = 12000, retry = true } = {}) {
   } finally { clearTimeout(timer); }
 }
 const errMsg = e => (e instanceof ApiErr ? e.message : 'Что-то пошло не так. Попробуйте ещё раз.');
+/* продуктовые события для замеров экспериментов: без данных заказов, ошибки не мешают работе */
+const track = (name, props = {}) => { if (S.token) api('POST', '/track', { name, props }, { retry: false, timeout: 5000 }).catch(() => {}); };
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+/* «форма начата»: вставили текст, набрали сообщение или изменили поля; событие отправляется один раз на форму */
+function watchStart(root, form, kind, formId) {
+  let sent = false;
+  const fire = via => { if (!sent) { sent = true; track('form_started', { form_id: formId, form: kind, via }); } };
+  root.addEventListener('paste', () => fire('paste'));
+  root.addEventListener('input', e => {
+    if (e.target.id === 'msg' && e.target.value.trim().length >= 10) return fire('typing');
+    if ($$('[data-f]', form).filter(x => x.value.trim() && x.defaultValue !== x.value).length >= (kind === 'edit' ? 1 : 2)) fire('typing');
+  });
+  return fire;
+}
 
 /* ---------- сессия ---------- */
 function setSession(res) {
@@ -361,7 +375,7 @@ pages.board = async (_, my) => {
 /* ---------- новый заказ ---------- */
 pages.new = async () => {
   const pre = S.prefill || {}; S.prefill = null;
-  const st = { channel: pre.channel || 'Instagram', tags: {}, missing: [], parsed: false };
+  const st = { channel: pre.channel || 'Instagram', tags: {}, missing: [], parsed: false, formId: newId(), parseId: null };
   view().innerHTML = pageHead('Новый заказ', 'Вставьте сообщение клиента, система заполнит карточку, вам останется проверить') + `
     <div class="two"><div class="card" id="left"><h2>1. Сообщение клиента</h2>
       <div class="chips" id="chs" style="margin-bottom:12px">${S.cfg.channels.slice(0, 4).map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${c}">${c}</button>`).join('')}</div>
@@ -375,6 +389,8 @@ pages.new = async () => {
   const root = view(), form = $('#form');
   bindDays(root);
   const checkDup = watchDuplicates(root);
+  const started = watchStart(root, form, 'new', st.formId);
+  if (pre.items || pre.name) started('repeat');
   const paint = () => {
     for (const f of FIELDS) {
       const w = $(`[data-fld="${f.k}"]`, form), tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form).value.trim();
@@ -393,7 +409,7 @@ pages.new = async () => {
     const btn = $('#parse'); busy(btn, true, 'Разбираем…');
     try {
       const r = await api('POST', '/orders/parse', { message, client: $('#client').value.trim() });
-      st.tags = r.tags; st.missing = r.missing; st.parsed = true;
+      st.tags = r.tags; st.missing = r.missing; st.parsed = true; st.parseId = r.parse_id || null;
       for (const [k, v] of Object.entries(r.fields)) { const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); } }
       paint(); checkDup();
       if (r.known_client) toast(`Знакомый клиент: ${r.known_client.name}. История заказов в разделе «Клиенты».`, 'good');
@@ -404,7 +420,8 @@ pages.new = async () => {
   $('#sample').onclick = () => { $('#client').value = 'Алия К.'; $('#msg').value = 'Здравствуйте! Хочу 15 красных роз на завтра к 18:00, привезти на ул. Абая 10, кв. 5. Упаковку лучше крафт. Открытку напишите: «С днём рождения, мама!»'; parse(); };
   const submit = async (send, confirm = false) => {
     const btn = $(send ? '#save-send' : '#save'); $('#save').disabled = $('#save-send').disabled = true; busy(btn, true, 'Сохраняем…');
-    const body = { ...collect(form), channel: st.channel, send };
+    const body = { ...collect(form), channel: st.channel, send, form_id: st.formId };
+    if (st.parseId) body.parse_id = st.parseId;
     if (body.price === '') delete body.price;
     if (confirm) body.confirm_duplicate = true;
     try {
@@ -477,10 +494,11 @@ pages.order = async (id, my) => {
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
       <div class="row wrap" style="margin-top:10px"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
     bindDays($('#details'));
+    const formId = newId(); watchStart($('#details'), $('#form'), 'edit', formId);
     $('#cancel').onclick = () => { editing = false; draw(); };
     $('#save').onclick = async () => {
       const btn = $('#save'); busy(btn, true, 'Сохраняем…'); S.busy = true;
-      const body = collect($('#form')); if (body.price === '') delete body.price; if (notifyable) body.notify = $('#notify').checked;
+      const body = { ...collect($('#form')), form_id: formId }; if (body.price === '') delete body.price; if (notifyable) body.notify = $('#notify').checked;
       try {
         const r = await api('PATCH', '/orders/' + id, body);
         editing = false; toast(!r.changed ? 'Изменений нет' : r.notified ? 'Сохранено. Флорист уведомлён' : 'Сохранено', 'good'); await load(); draw();
