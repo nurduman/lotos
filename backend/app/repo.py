@@ -12,7 +12,7 @@ async def current_user(s, user_id):
 
 
 async def tenant_info(s, tid):
-    return await s.one("SELECT id, name, is_demo FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return await s.one("SELECT id, name, is_demo, features FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
 
 
 async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None, status=None, changed=False, florist=False):
@@ -195,3 +195,29 @@ async def auth_demo(s, role):
 async def register_studio(s, studio, email, name, pw_hash, demo=False, role="director"):
     return await s.one("SELECT * FROM register_studio(CAST(:s AS text), CAST(:e AS text), CAST(:n AS text), CAST(:h AS text), CAST(:d AS text)::boolean, CAST(:r AS text))",
                        {"s": studio, "e": email, "n": name, "h": pw_hash, "d": demo, "r": role})
+
+
+# ---------------- замеры для экспериментов ----------------
+async def track(s, tid, uid, name, props=None):
+    await s.run("INSERT INTO product_events (tenant_id, user_id, name, props) VALUES (CAST(:t AS uuid), CAST(:u AS uuid), :n, CAST(:p AS text)::jsonb)",
+                {"t": tid, "u": uid, "n": name, "p": props or {}})
+
+
+async def parse_log_add(s, tid, uid, version, tags, missing, digests):
+    # хвосты: сравнительные отпечатки несохранённых разборов живут не дольше суток
+    await s.run("UPDATE parse_log SET digests = NULL WHERE digests IS NOT NULL AND order_id IS NULL AND created_at < now() - interval '1 day'")
+    row = await s.one(
+        "INSERT INTO parse_log (tenant_id, user_id, version, tags, missing, digests) VALUES (CAST(:t AS uuid), CAST(:u AS uuid), :v, "
+        "CAST(:g AS text)::jsonb, CAST(:m AS text)::jsonb, CAST(:d AS text)::jsonb) RETURNING id",
+        {"t": tid, "u": uid, "v": version, "g": tags, "m": missing, "d": digests})
+    return row["id"]
+
+
+async def parse_log_open(s, pid):
+    return await s.one("SELECT id, digests FROM parse_log WHERE id = CAST(:i AS uuid) AND order_id IS NULL AND digests IS NOT NULL FOR UPDATE", {"i": pid})
+
+
+async def parse_log_link(s, pid, oid, kept, changed):
+    await s.run("UPDATE parse_log SET order_id = CAST(:o AS uuid), saved_at = now(), kept = CAST(:k AS text)::jsonb, "
+                "changed = CAST(:c AS text)::jsonb, digests = NULL WHERE id = CAST(:i AS uuid)",
+                {"i": pid, "o": oid, "k": kept, "c": changed})
