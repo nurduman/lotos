@@ -1,11 +1,13 @@
 """Финансовый модуль: чистая логика и API роли «директор»."""
 from datetime import date, timedelta
 
+import uuid
+
 import pytest
 import requests
 
 from app.domain import finance as fin
-from tests.test_api import Client
+from tests.test_api import Client, new_studio
 
 
 # ---------------- чистая логика ----------------
@@ -182,11 +184,15 @@ def test_taxes_and_settings(server, dirc):
     t2 = dirc.get("/api/fin/taxes", period="half").json()
     assert t2["paid"] == t["paid"] + 1000
     assert dirc.get("/api/fin/taxes", period="week").status_code == 422
-    assert dirc.patch("/api/fin/settings", {"income_tax_rate": 200}).status_code == 422
-    s = dirc.patch("/api/fin/settings", {"income_tax_rate": "3", "regime": "simplified"}, expect=200).json()["settings"]
+    # ставки в общей демо-студии менять нельзя; в своей студии — можно
+    assert dirc.patch("/api/fin/settings", {"income_tax_rate": "3"}).json()["error"]["code"] == "demo_readonly"
+    own = new_studio(server)
+    own.post("/api/fin/entries", {"kind": "income", "category": "Продажи вне CRM", "amount": 100000, "account": "Kaspi"}, expect=201)
+    t3 = own.get("/api/fin/taxes", period="half").json()
+    assert own.patch("/api/fin/settings", {"income_tax_rate": 200}).status_code == 422
+    s = own.patch("/api/fin/settings", {"income_tax_rate": "3", "regime": "simplified"}, expect=200).json()["settings"]
     assert s["income_tax_rate"] == 3.0 and s["mrp"] == 4325
-    assert dirc.get("/api/fin/taxes", period="half").json()["tax"] == round(t2["income"] * 0.03)
-    dirc.patch("/api/fin/settings", {"income_tax_rate": 4}, expect=200)
+    assert own.get("/api/fin/taxes", period="half").json()["tax"] == round(t3["income"] * 0.03) == 3000
 
 
 def test_report_and_export(server, dirc):
@@ -209,9 +215,13 @@ def test_stock_receive_with_cost(server, dirc, mgr2):
     assert any(e["source"] == "stock" and e["amount"] == 12345 for e in ent)
 
 
-def test_director_team_rules(server, dirc, mgr2):
+def test_director_team_rules(server):
+    dirc = new_studio(server)
+    m = dirc.post("/api/team", {"name": "Менеджер", "email": f"m-{uuid.uuid4().hex[:8]}@example.kz", "password": "password123", "role": "manager"}, expect=201).json()["user"]
+    mgr2 = Client(server)
+    mgr2.token = mgr2.post("/api/auth/login", {"email": m["email"], "password": "password123"}, expect=200).json()["token"]
     assert mgr2.post("/api/team", {"name": "Дир", "email": "dir2@example.kz", "password": "password123", "role": "director"}).status_code == 422
-    u = dirc.post("/api/team", {"name": "Финансист", "email": "fin@example.kz", "password": "password123", "role": "director"}, expect=201).json()["user"]
+    u = dirc.post("/api/team", {"name": "Финансист", "email": f"fin-{uuid.uuid4().hex[:8]}@example.kz", "password": "password123", "role": "director"}, expect=201).json()["user"]
     assert u["role"] == "director"
     assert mgr2.post(f"/api/team/{u['id']}/active", {"active": False}).status_code == 403
     dirc.post(f"/api/team/{u['id']}/active", {"active": False}, expect=200)

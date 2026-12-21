@@ -6,11 +6,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from . import repo
+from . import limits, repo
 from .config import Settings
 from .domain import experiments, rules
 from .errors import ApiError, Conflict
-from .security import hash_password, make_token, verify_password
+from .security import DUMMY_HASH, hash_password, make_token, verify_password
 
 
 @dataclass
@@ -22,6 +22,9 @@ class Ctx:
     query: dict = field(default_factory=dict)
     body: dict = field(default_factory=dict)
     ip: str = ""
+    db: object = None
+    # вызываются после отката, если обработчик завершился ошибкой ApiError (например, записать неудачный вход)
+    on_error: list = field(default_factory=list)
 
     @property
     def now(self) -> datetime:
@@ -77,10 +80,12 @@ def order_view(o: dict, role: str) -> dict:
     o["status_ru"] = rules.STATUS_RU[o["status"]]
     in_work = o["status"] in ("assembling", "ready")
     o["unread"] = o["status"] == "assembling" and o["sent_rev"] > 0 and o["ack_rev"] < o["sent_rev"]
-    o["unsent"] = o["sent_rev"] > 0 and o["rev"] > o["sent_rev"] and in_work
+    # «флорист не знает об изменениях» — только если менялось то, что важно для сборки (не телефон и не оплата)
+    o["unsent"] = o["sent_rev"] > 0 and o.pop("florist_unsent", 0) > 0 and in_work
     o["changed"] = o["edits"] > 0
     if role == "florist":
-        for k in ("phone", "addr", "price", "pay", "channel", "client_id", "created_at"):
+        # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
+        for k in ("phone", "addr", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
             o.pop(k, None)
     return o
 
@@ -122,7 +127,8 @@ async def health(c: Ctx):
 
 @route("GET", "/api/config", auth=False)
 async def config(c: Ctx):
-    return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "statuses": rules.STATUS_RU,
+    return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "pay_methods": rules.PAY_METHODS,
+            "delivery": rules.DELIVERY, "statuses": rules.STATUS_RU,
             "today": c.today.isoformat()}
 
 
@@ -154,12 +160,16 @@ def _login_result(c: Ctx, u: dict, t: dict):
 @route("POST", "/api/auth/login", auth=False)
 async def login(c: Ctx):
     need(c.body, "email", "password")
-    email = str(c.body["email"]).strip().lower()
-    _throttle(f"{c.ip}|{email}")
+    email = str(c.body["email"]).strip().lower()[:200]
+    keys = limits.login_keys(c.settings.jwt_secret, c.ip, email)
+    await limits.check(c.s, keys, limits.LOGIN_RULES, limits.TOO_MANY_LOGIN)
     u = await repo.auth_by_email(c.s, email)
-    ok = bool(u) and u["active"] and await asyncio.to_thread(verify_password, str(c.body["password"]), u["pw_hash"])
-    if not ok:
+    # для неизвестной почты тоже считаем scrypt: по времени ответа нельзя узнать, есть ли такая почта
+    pw_ok = await asyncio.to_thread(verify_password, str(c.body["password"]), u["pw_hash"] if u else DUMMY_HASH)
+    if not (u and u["active"] and pw_ok):
+        c.on_error.append(lambda: limits.record(c.db, keys.values()))
         raise ApiError(401, "bad_credentials", "Неверная почта или пароль")
+    await limits.clear(c.s, [keys["ip_email"]])
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
     return _login_result(c, u, t)
@@ -198,7 +208,10 @@ async def register(c: Ctx):
         errs["password"] = "Пароль — минимум 8 символов"
     if errs:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errs)
-    _throttle(f"reg|{c.ip}", limit=10, window=3600)
+    reg = {"reg_ip": limits.key(c.settings.jwt_secret, "reg_ip", c.ip)}
+    await limits.check(c.s, reg, limits.REGISTER_RULES, limits.TOO_MANY_REGISTER)
+    await c.s.run("INSERT INTO auth_attempts (key) VALUES (CAST(:k AS text))", {"k": reg["reg_ip"]})  # успех: в этой же транзакции
+    c.on_error.append(lambda: limits.record(c.db, reg.values()))  # ошибка: после отката
     if await repo.auth_by_email(c.s, email):
         raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
     h = await asyncio.to_thread(hash_password, pw)
@@ -307,15 +320,25 @@ async def _send(c: Ctx, o: dict, text: str):
 @route("POST", "/api/orders", roles=MANAGER)
 async def orders_create(c: Ctx):
     clean, errors = rules.validate_order(c.body, c.today)
+    errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    # Повтор той же формы (двойной клик, повтор после обрыва связи) возвращает уже созданный заказ
+    fid = experiments.form_id(c.body.get("form_id"))
+    if fid:
+        await repo.xact_lock(c.s, f"order-form:{c.tid}:{fid}")
+        prev = await repo.order_by_form(c.s, fid)
+        if prev:
+            return 200, {"order": order_view(prev, "manager"), "repeat": True}
+    # Проверка дублей и вставка — под одной блокировкой на дату, иначе параллельные запросы проходят проверку вместе
+    await repo.xact_lock(c.s, f"order-day:{c.tid}:{clean['due_date']}")
     if not c.body.get("confirm_duplicate"):
         dups = rules.find_duplicates(clean, await repo.open_orders_on(c.s, clean["due_date"]))
         if dups:
             raise ApiError(409, "duplicate", "Похожий заказ уже есть", extra={"duplicates": [
                 {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
     client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
-    oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id)
+    oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
     o = await repo.get_order(c.s, oid)
     if c.body.get("send"):
@@ -360,16 +383,50 @@ async def order_get(c: Ctx):
             "unread_changes": events_view(unread, role), "unsent_changes": unsent if role != "florist" else []}
 
 
+async def _check_stale(c: Ctx, o: dict, clean: dict) -> None:
+    """Защита от потерянных правок. Клиент присылает base_rev — версию заказа, которую он открыл, — и только
+    изменённые поля. Если с тех пор заказ правили, но другие поля, правки объединяются. Если те же поля
+    изменились у обоих — 409 stale: показываем, что и кто поменял, ничего не перезаписывая."""
+    raw = c.body.get("base_rev")
+    if raw is None:
+        return  # старый клиент: прежнее поведение
+    try:
+        base = int(raw)
+    except (TypeError, ValueError):
+        raise ApiError(422, "validation", "Неверная версия заказа", {"base_rev": "Целое число"})
+    if base >= o["rev"]:
+        return
+    theirs = [dict(ch, actor=e["actor_name"]) for e in await repo.order_events(c.s, o["id"])
+              if e["kind"] in ("edit", "payment") and (e["rev"] or 0) > base for ch in e["changes"]]
+    clash = {ch["field"] for ch in theirs if ch["field"] in clean and rules._norm(clean[ch["field"]]) != rules._norm(o.get(ch["field"]))}
+    if clash:
+        raise ApiError(409, "stale", "Пока вы редактировали, заказ изменил другой сотрудник. Проверьте поля и сохраните ещё раз.",
+                       {f: "Изменено другим сотрудником" for f in sorted(clash)},
+                       {"order": order_view(o, "manager"), "theirs": [ch for ch in theirs if ch["field"] in clash]})
+
+
+_PATCH_META = {"base_rev", "form_id", "notify"}
+
+
 @route("PATCH", "/api/orders/{id}", roles=MANAGER)
 async def order_patch(c: Ctx):
     o = await _load(c, c.params["id"], lock=True)
-    if o["status"] in ("done", "cancelled"):
-        raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя")
-    clean, errors = rules.validate_order(c.body, c.today, require_all=False, allow_past=True)
+    # В выполненном заказе можно только отметить оплату: клиент часто доплачивает при получении
+    pay_only = set(c.body) - _PATCH_META <= {"paid", "pay_method"}
+    if o["status"] == "cancelled" or (o["status"] == "done" and not pay_only):
+        raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя" + (" — можно только отметить оплату" if o["status"] == "done" else ""))
+    clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True)
+    if clean.get("delivery") == "delivery" and not clean.get("addr", o["addr"]) and "addr" not in errors:
+        errors["addr"] = "Укажите адрес доставки"
+    if clean.get("delivery") == o["delivery"]:
+        clean.pop("delivery")
+    if not errors.keys() & {"price", "paid"}:
+        errors.update(rules.settle_payment(clean, o))
     if "due_date" in clean and clean["due_date"] != o["due_date"] and rules.parse_date(clean["due_date"]) < c.today:
         errors["due_date"] = "Дата уже прошла"
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    await _check_stale(c, o, clean)
     diff = rules.diff_order(o, clean)
     if not diff:
         return {"order": order_view(o, "manager"), "changed": False}
@@ -377,7 +434,9 @@ async def order_patch(c: Ctx):
     if "phone" in clean or "name" in clean:
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
-    await repo.add_event(c.s, c.tid, o["id"], c.user, "edit", ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
+    payment = {d["field"] for d in diff} <= rules.PAYMENT_FIELDS
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "payment" if payment else "edit",
+                         "Отмечена оплата" if payment else ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
     eprops = {"order_id": o["id"], "fields": sorted(d["field"] for d in diff)}
     fid = experiments.form_id(c.body.get("form_id"))
     if fid:
@@ -552,13 +611,28 @@ async def stock_moves(c: Ctx):
 
 
 # ---------------- команда ----------------
+async def is_demo(c: Ctx) -> bool:
+    t = await repo.tenant_info(c.s, c.tid)
+    return bool(t and t["is_demo"])
+
+
+async def deny_in_demo(c: Ctx, what: str) -> None:
+    """Демо-студия общая для всех: действия, которые меняют доступ или настройки для других, в ней закрыты."""
+    if await is_demo(c):
+        raise ApiError(403, "demo_readonly", f"В демо-студии нельзя {what}. Зарегистрируйте свою студию — это бесплатно.")
+
+
 @route("GET", "/api/team", roles=MANAGER)
 async def team_list(c: Ctx):
-    return {"users": await repo.list_team(c.s)}
+    users = await repo.list_team(c.s)
+    if await is_demo(c):  # почты в демо не показываем
+        users = [{**u, "email": ""} for u in users]
+    return {"users": users}
 
 
 @route("POST", "/api/team", roles=MANAGER)
 async def team_add(c: Ctx):
+    await deny_in_demo(c, "добавлять сотрудников")
     need(c.body, "name", "email", "password")
     name, email, pw = str(c.body["name"]).strip(), str(c.body["email"]).strip().lower(), str(c.body["password"])
     role = c.body.get("role", "florist")
@@ -583,6 +657,7 @@ async def team_add(c: Ctx):
 
 @route("POST", "/api/team/{id}/active", roles=MANAGER)
 async def team_active(c: Ctx):
+    await deny_in_demo(c, "отключать и включать сотрудников")
     uid = uuid_ok(c.params["id"])
     if uid == c.user["id"]:
         raise ApiError(409, "self", "Нельзя отключить самого себя")

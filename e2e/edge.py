@@ -22,7 +22,7 @@ def api(page, method, path, body=None, token=None):
 
 with sync_playwright() as p:
     br = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
-    ctx = br.new_context(viewport={"width": 1366, "height": 850}, locale="ru-RU", timezone_id="Asia/Almaty")
+    ctx = br.new_context(bypass_csp=True, viewport={"width": 1366, "height": 850}, locale="ru-RU", timezone_id="Asia/Almaty")
     pg = ctx.new_page(); watch(pg, "edge")
 
     # неверный пароль
@@ -39,7 +39,9 @@ with sync_playwright() as p:
     check("регистрация: пустая форма подсвечивает поля", pg.locator(".fld.err").count() >= 3)
     pg.fill("#r-studio", "Студия «Ромашка»"); pg.fill("#r-name", "Динара"); pg.fill("#r-email", f"dinara{int(time.time())}@mail.kz"); pg.fill("#r-pw", "supersecret1")
     pg.click("#lf button[type=submit]"); pg.wait_for_selector("#view h1")
-    check("регистрация: попали на доску своей студии", pg.inner_text("#view h1").startswith("Заказы"))
+    # владелец новой студии — директор: его стартовый экран «Финансы»; доску заказов открываем сами
+    check("регистрация: владелец попал в свою студию (финансы)", pg.inner_text("#view h1").startswith("Финансы"))
+    pg.goto(BASE + "/#board"); pg.wait_for_function("() => (document.querySelector('#view h1')?.innerText || '').startsWith('Заказы')")
     check("своя студия: пустое состояние вместо ошибки", "Заказов пока нет" in pg.inner_text("#view") and pg.locator(".errbox").count() == 0)
     check("своя студия: нет демо-баннера", pg.locator(".demo-bar").count() == 0)
     pg.click("text=Создать заказ"); pg.wait_for_selector("#msg")
@@ -65,26 +67,31 @@ with sync_playwright() as p:
 
     # неизвестный маршрут и чужие страницы
     pg.goto(BASE + "/#abracadabra"); pg.wait_for_selector("#view h1")
-    check("неизвестный адрес ведёт на доску", pg.inner_text("#view h1").startswith("Заказы"))
+    check("неизвестный адрес ведёт на стартовый экран роли (директор — «Финансы»)", pg.inner_text("#view h1").startswith("Финансы"))
     pg.goto(BASE + "/#order/00000000-0000-0000-0000-000000000000"); pg.wait_for_selector(".errbox")
     check("несуществующий заказ: понятное сообщение", "не найден" in pg.inner_text(".errbox").lower() and pg.locator("#retry").count() == 1)
     pg.goto(BASE + "/#order/not-a-uuid"); pg.wait_for_selector(".errbox")
     check("битый id заказа не ломает страницу", "не найден" in pg.inner_text(".errbox").lower())
 
     # битая и устаревшая сессия
-    ctx2 = br.new_context(viewport={"width": 1366, "height": 850}); p2 = ctx2.new_page(); watch(p2, "bad-session")
+    ctx2 = br.new_context(bypass_csp=True, viewport={"width": 1366, "height": 850}); p2 = ctx2.new_page(); watch(p2, "bad-session")
     p2.goto(BASE); p2.evaluate("localStorage.setItem('crm_token', 'garbage.token.value')"); p2.reload()
     p2.wait_for_selector("#lf, #d-manager")
     check("битый токен: показывается вход, а не пустой экран", p2.locator("#d-manager").count() == 1)
     check("битый токен: токен удалён", p2.evaluate("localStorage.getItem('crm_token')") in (None, "null"))
 
     # сессия отозвана на сервере (сотрудник отключён) → понятный выход
-    mctx = br.new_context(viewport={"width": 1366, "height": 850}); m = mctx.new_page(); watch(m, "mgr")
+    mctx = br.new_context(bypass_csp=True, viewport={"width": 1366, "height": 850}); m = mctx.new_page(); watch(m, "mgr")
     m.goto(BASE); m.click("#d-manager"); m.wait_for_selector("a.oc")
     mtok = m.evaluate("localStorage.getItem('crm_token')")
     uniq = f"florist{int(time.time())}@example.kz"
+    st, _ = api(m, "POST", "/team", {"name": "Временный", "email": uniq, "password": "password123", "role": "florist"}, mtok)
+    check("в общей демо-студии добавить сотрудника нельзя", st == 403)
+    # отключение сотрудника проверяем в своей студии
+    st, reg = api(m, "POST", "/auth/register", {"studio": "Своя студия", "name": "Владелец", "email": f"owner{int(time.time())}@example.kz", "password": "password123"})
+    mtok = reg["token"]
     st, u = api(m, "POST", "/team", {"name": "Временный", "email": uniq, "password": "password123", "role": "florist"}, mtok)
-    check("менеджер добавил сотрудника", st == 201)
+    check("директор своей студии добавил сотрудника", st == 201)
     f = ctx2.new_page(); watch(f, "temp-florist"); f.goto(BASE); f.wait_for_selector("#lf")
     f.fill("#l-email", uniq); f.fill("#l-pw", "password123"); f.click("#lf button[type=submit]"); f.wait_for_selector("#view h1")
     check("вход по почте и паролю: флорист попал в «К сборке»", f.inner_text("#view h1").startswith("К сборке"))
@@ -93,7 +100,7 @@ with sync_playwright() as p:
     check("отключённый сотрудник выброшен на экран входа с пояснением", "Сессия закончилась" in f.inner_text("#toasts") or f.locator("#lf").count() == 1)
 
     # медленный сервер: ждём не вечно и объясняем
-    slow = br.new_context(viewport={"width": 1366, "height": 850}); s = slow.new_page(); watch(s, "slow")
+    slow = br.new_context(bypass_csp=True, viewport={"width": 1366, "height": 850}); s = slow.new_page(); watch(s, "slow")
     s.goto(BASE); s.click("#d-manager"); s.wait_for_selector("a.oc")
     def delay(route):
         time.sleep(0.01); route.abort("timedout")

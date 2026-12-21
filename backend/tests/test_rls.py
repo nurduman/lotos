@@ -1,9 +1,9 @@
 """Изоляция студий на уровне БД: проверяется ролью приложения crm_app, в обход HTTP-слоя."""
 import subprocess
 
-from conftest import PGENV, reset_db
+from conftest import PGENV, app_psql, reset_db
 
-APP = ["runuser", "-u", "postgres", "--", "/usr/lib/postgresql/16/bin/psql", "-X", "-q", "-At", "-U", "crm_app", "-d", "crm_test"]
+APP = app_psql()
 
 
 def sql(script: str) -> str:

@@ -25,7 +25,7 @@ def no_hscroll(page, name):
 
 
 def demo(browser, role, vp, tag):
-    ctx = browser.new_context(viewport=vp, locale="ru-RU", timezone_id="Asia/Almaty")
+    ctx = browser.new_context(bypass_csp=True, viewport=vp, locale="ru-RU", timezone_id="Asia/Almaty")
     pg = ctx.new_page(); watch(pg, tag)
     pg.goto(BASE); pg.click(f"#d-{role}")
     return ctx, pg

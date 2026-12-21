@@ -1,0 +1,11 @@
+# Прямые зависимости (диапазоны). Точные версии с хешами — в requirements.txt:
+#   uv pip compile requirements.in --python-version 3.12 --generate-hashes -o requirements.txt
+fastapi>=0.110
+uvicorn>=0.29
+starlette>=0.37
+sqlalchemy[asyncio]>=2.0
+asyncpg>=0.29
+alembic>=1.13
+psycopg2-binary>=2.9
+pyjwt>=2.8
+pydantic>=2.6

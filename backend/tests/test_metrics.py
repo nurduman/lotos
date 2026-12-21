@@ -9,7 +9,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from conftest import PGENV, pg
+from conftest import OWNER_DSN, PGENV, app_psql, pg
 from app.domain import experiments as ex
 from tests.test_api import Client
 
@@ -103,7 +103,7 @@ def test_parse_log_links_order_and_counts_changes(server, mgr):
     ev = json.loads(owner(f"SELECT props FROM product_events WHERE name = 'order_saved' AND props->>'form_id' = '{fid}'"))
     assert ev["parse_id"] == pid and ev["changed"] == 1
     # повторное использование parse_id не перезаписывает связь
-    body2 = {**body, "due_time": "17:30", "addr": "ул. Сейфуллина 8, кв. 99", "confirm_duplicate": True}
+    body2 = {**body, "form_id": uuid.uuid4().hex, "due_time": "17:30", "addr": "ул. Сейфуллина 8, кв. 99", "confirm_duplicate": True}
     o2 = mgr.post("/api/orders", body2, expect=201).json()["order"]
     assert owner(f"SELECT order_id FROM parse_log WHERE id = '{pid}'") == o["id"] != o2["id"]
     # правка после сохранения — событие с названиями полей
@@ -132,12 +132,12 @@ def test_register_logs_group_and_metrics_script(server, mgr):
     me = Client(server, r["token"])
     me.post("/api/track", {"name": "onboarding_step_done", "props": {"step": "team"}}, expect=200)
     tid = owner(f"SELECT tenant_id FROM users WHERE email = '{email}'")
-    app = subprocess.run(["runuser", "-u", "postgres", "--", "/usr/lib/postgresql/16/bin/psql", "-X", "-q", "-At", "-U", "crm_app", "-d", "crm_test"],
+    app = subprocess.run(app_psql(),
                          input=f"BEGIN; SELECT set_config('app.tenant_id', '{tid}', true) \\g /dev/null\nSELECT count(DISTINCT tenant_id) FROM product_events;\nSELECT count(*) FROM parse_log;\nCOMMIT;",
                          env=PGENV, capture_output=True, text=True)
     assert app.stdout.split() == ["1", "0"], app.stdout + app.stderr
     # скрипт метрик считает по реальным студиям и не падает
-    dsn = "postgresql://crm_owner@/crm_test?host=/tmp/pg&port=54329"
+    dsn = OWNER_DSN
     out = subprocess.run([sys.executable, os.path.join(ROOT, "..", "scripts", "metrics.py"), "--dsn", dsn, "--days", "3"],
                          capture_output=True, text=True, env=PGENV)
     assert out.returncode == 0, out.stderr

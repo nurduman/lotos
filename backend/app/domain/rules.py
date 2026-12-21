@@ -4,20 +4,26 @@ from datetime import date, datetime
 
 CHANNELS = ["Instagram", "WhatsApp", "Telegram", "Телефон", "Kaspi", "Flowwow", "Магазин"]
 PAYS = ["Не оплачено", "Предоплата", "Оплачено"]
+PAY_METHODS = ["Kaspi", "Наличные", "Карта", "Перевод"]
+DELIVERY = {"delivery": "Доставка", "pickup": "Самовывоз"}
 STATUSES = ["new", "assembling", "ready", "delivery", "done", "cancelled"]
 STATUS_RU = {"new": "Принят", "assembling": "Сборка", "ready": "Собран", "delivery": "Доставка", "done": "Выполнен", "cancelled": "Отменён"}
 OPEN_STATUSES = ("new", "assembling", "ready", "delivery")
 
+# name/phone — заказчик (кто заказал и платит); recipient_* — получатель букета (пусто — сам заказчик)
 LABELS = {
-    "name": "Клиент", "phone": "Телефон", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
+    "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
+    "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
     "items": "Состав", "pack": "Упаковка", "card": "Открытка", "comment": "Комментарий",
-    "channel": "Канал", "pay": "Оплата", "price": "Сумма",
+    "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
 }
 TRACKED = list(LABELS)
 # какие изменения важны флористу (остальное — внутренние)
-FLORIST_FIELDS = {"due_date", "due_time", "items", "pack", "card", "comment"}
+# изменения только этих полей — «оплата», а не правка заказа: флористу не важны и не делают заказ «изменённым»
+PAYMENT_FIELDS = {"paid", "pay", "pay_method"}
+FLORIST_FIELDS = {"due_date", "due_time", "items", "pack", "card", "comment", "delivery", "recipient_name"}
 
-MAXLEN = {"name": 120, "addr": 200, "items": 300, "pack": 60, "card": 300, "comment": 300}
+MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 300, "comment": 300}
 
 
 def normalize_phone(raw: str) -> str | None:
@@ -54,16 +60,24 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
     def has(k):
         return k in data and data[k] is not None
 
+    if has("delivery"):
+        if data["delivery"] not in DELIVERY:
+            errors["delivery"] = "Выберите доставку или самовывоз"
+        else:
+            clean["delivery"] = data["delivery"]
+    pickup = clean.get("delivery") == "pickup"
     for k in ("name", "addr", "items"):
         if has(k) or require_all:
             v = str(data.get(k) or "").strip()
-            if not v:
-                errors[k] = {"name": "Укажите имя клиента", "addr": "Укажите адрес доставки", "items": "Укажите состав букета"}[k]
+            if not v and k == "addr" and pickup:
+                clean[k] = ""  # самовывоз: адрес не нужен
+            elif not v:
+                errors[k] = {"name": "Укажите имя заказчика", "addr": "Укажите адрес доставки", "items": "Укажите состав букета"}[k]
             elif len(v) > MAXLEN[k]:
                 errors[k] = f"Слишком длинно (максимум {MAXLEN[k]} символов)"
             else:
                 clean[k] = v
-    for k in ("pack", "card", "comment"):
+    for k in ("recipient_name", "pack", "card", "comment"):
         if has(k):
             v = str(data[k]).strip()
             if len(v) > MAXLEN[k]:
@@ -76,6 +90,16 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
             errors["phone"] = "Введите телефон полностью, например +7 700 123 45 67"
         else:
             clean["phone"] = ph
+    if has("recipient_phone"):
+        raw = str(data["recipient_phone"]).strip()
+        if not raw:
+            clean["recipient_phone"] = ""
+        else:
+            ph = normalize_phone(raw)
+            if not ph:
+                errors["recipient_phone"] = "Введите телефон получателя полностью или оставьте поле пустым"
+            else:
+                clean["recipient_phone"] = ph
     if has("due_date") or require_all:
         d = parse_date(str(data.get("due_date") or ""))
         if not d:
@@ -102,15 +126,55 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
             errors["pay"] = "Неизвестный статус оплаты"
         else:
             clean["pay"] = data["pay"]
-    if has("price"):
-        try:
-            p = int(str(data["price"]).replace(" ", "") or 0)
-            if p < 0 or p > 100_000_000:
-                raise ValueError
-            clean["price"] = p
-        except Exception:
-            errors["price"] = "Сумма — целое число в тенге"
+    if has("pay_method"):
+        if data["pay_method"] not in PAY_METHODS and data["pay_method"] != "":
+            errors["pay_method"] = "Неизвестный способ оплаты"
+        else:
+            clean["pay_method"] = data["pay_method"]
+    for k, msg in (("price", "Сумма — целое число в тенге"), ("paid", "Внесённая сумма — целое число в тенге")):
+        if has(k):
+            try:
+                p = int(str(data[k]).replace(" ", "").replace("\u00a0", "") or 0)
+                if p < 0 or p > 100_000_000:
+                    raise ValueError
+                clean[k] = p
+            except Exception:
+                errors[k] = msg
     return clean, errors
+
+
+def pay_status(price: int, paid: int) -> str:
+    """Статус оплаты выводится из суммы заказа и внесённых денег — его нельзя выставить «на глаз»."""
+    if paid <= 0:
+        return "Не оплачено"
+    if paid < price:
+        return "Предоплата"
+    return "Оплачено"
+
+
+def settle_payment(clean: dict, old: dict | None = None) -> dict:
+    """Дополняет clean полями paid и pay, если менялись сумма, внесённое или (у старых клиентов API) статус оплаты.
+    Возвращает ошибки по полям. old — текущий заказ при правке."""
+    old = old or {}
+    if not ({"price", "paid", "pay"} & clean.keys()):
+        return {}
+    price = clean.get("price", old.get("price") or 0)
+    explicit = "paid" in clean
+    if explicit:
+        paid = clean["paid"]
+    elif clean.get("pay") == "Оплачено":
+        paid = price
+    elif clean.get("pay") == "Не оплачено":
+        paid = 0
+    else:
+        paid = old.get("paid") or 0
+    if paid > price:
+        return {"paid": "Внесено больше суммы заказа"}
+    clean["paid"] = paid
+    # «Предоплата» без суммы (старый клиент API или старый заказ) сохраняем как есть, пока не указана сумма
+    legacy_prepay = not explicit and paid == 0 and clean.get("pay", old.get("pay")) == "Предоплата"
+    clean["pay"] = "Предоплата" if legacy_prepay else pay_status(price, paid)
+    return {}
 
 
 def _norm(v) -> str:
@@ -252,5 +316,8 @@ def parse_message(text: str, today: date) -> dict:
     n = re.search(r"(?:меня зовут|это)\s+([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ]\.)?)", text)
     if n:
         r["name"], tags["name"] = n.group(1), "check"
-    required = ["name", "phone", "addr", "due_date", "due_time", "items"]
+    # «самовывоз», «заберу сам(а)», «заберём сами»: адрес не нужен
+    if re.search(r"самовывоз|забер[уеё]м?\s+сам", text, re.I) and "addr" not in r:
+        r["delivery"], tags["delivery"] = "pickup", "check"
+    required = ["name", "phone", "due_date", "due_time", "items"] + ([] if r.get("delivery") == "pickup" else ["addr"])
     return {"fields": r, "tags": tags, "missing": [k for k in required if k not in r]}

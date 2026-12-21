@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -8,8 +9,20 @@ import requests
 
 ROOT = os.path.dirname(__file__)
 sys.path.insert(0, ROOT)
-PSQL = ["runuser", "-u", "postgres", "--", "/usr/lib/postgresql/16/bin/psql", "-X", "-q", "-v", "ON_ERROR_STOP=1"]
-PGENV = dict(os.environ, PGHOST="/tmp/pg", PGPORT="54329")
+# Где Postgres: по умолчанию локальный кластер в /tmp/pg (см. README); в CI задаётся переменными окружения.
+PGHOST = os.environ.get("PGHOST", "/tmp/pg")
+PGPORT = os.environ.get("PGPORT", "54329")
+PSQL_BIN = os.environ.get("PSQL_BIN", "/usr/lib/postgresql/16/bin/psql")
+# под root psql запускается от имени postgres (локальная разработка), иначе — от текущего пользователя (CI)
+AS_POSTGRES = ["runuser", "-u", "postgres", "--"] if os.geteuid() == 0 else []
+PSQL = AS_POSTGRES + [PSQL_BIN, "-X", "-q", "-v", "ON_ERROR_STOP=1"]
+PGENV = dict(os.environ, PGHOST=PGHOST, PGPORT=PGPORT)
+OWNER_DSN = f"postgresql://crm_owner@/crm_test?host={PGHOST}&port={PGPORT}"
+
+
+def app_psql() -> list[str]:
+    """psql от имени роли приложения crm_app (RLS действует)."""
+    return AS_POSTGRES + [PSQL_BIN, "-X", "-q", "-At", "-U", "crm_app", "-d", "crm_test"]
 
 
 def pg(args, **kw):
@@ -19,7 +32,7 @@ def pg(args, **kw):
 def reset_db():
     r = pg(["-d", "postgres", "-c", "DROP DATABASE IF EXISTS crm_test WITH (FORCE)", "-c", "CREATE DATABASE crm_test OWNER crm_owner ENCODING 'UTF8' TEMPLATE template0 LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8'"])
     assert r.returncode == 0, r.stderr
-    for f in ("001_init.sql", "002_finance.sql", "003_metrics.sql"):
+    for f in sorted(x for x in os.listdir(os.path.join(ROOT, "sql")) if re.fullmatch(r"0(?!00)\d\d_\w+\.sql", x)):
         r = pg(["-U", "crm_owner", "-d", "crm_test", "-f", os.path.join(ROOT, "sql", f)])
         assert r.returncode == 0, r.stderr
 

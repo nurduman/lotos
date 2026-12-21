@@ -1,10 +1,15 @@
 """SQL-запросы. Все функции получают Session, уже привязанную к студии (RLS)."""
-from .domain.rules import OPEN_STATUSES
+from .domain.rules import FLORIST_FIELDS, OPEN_STATUSES
+
+_FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # константа из кода, не ввод пользователя
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
-  (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits"""
+  (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
+  (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
+     AND e.kind = 'edit' AND e.rev > o.sent_rev AND ch->>'field' IN (""" + _FLORIST_SQL + """))::int AS florist_unsent"""
 
 
 async def current_user(s, user_id):
@@ -26,6 +31,7 @@ async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None
     if q:
         where.append("(position(lower(CAST(:q AS text)) in lower(o.name)) > 0 OR position(lower(CAST(:q AS text)) in lower(o.addr)) > 0 "
                      "OR position(lower(CAST(:q AS text)) in lower(o.items)) > 0 OR position(CAST(:q AS text) in o.phone) > 0 "
+                     "OR position(lower(CAST(:q AS text)) in lower(o.recipient_name)) > 0 OR position(CAST(:q AS text) in o.recipient_phone) > 0 "
                      "OR CAST(o.number AS text) = CAST(:q AS text))")
         p["q"] = q
     if channel:
@@ -76,22 +82,36 @@ async def next_number(s, tid):
     return row["n"]
 
 
-async def insert_order(s, tid, user, f, client_id):
+async def xact_lock(s, key: str):
+    """Блокировка до конца транзакции по строковому ключу (ключ включает id студии)."""
+    await s.one("SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtextextended(CAST(:k AS text), 0))", {"k": key})
+
+
+async def order_by_form(s, form_id):
+    return await s.one(f"SELECT {ORDER_COLS} FROM orders o WHERE o.form_id = CAST(:f AS text)", {"f": form_id})
+
+
+async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
-        "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by) "
-        "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid)) "
+        "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
+        "recipient_name, recipient_phone, delivery, paid, pay_method) "
+        "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
-         "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"]})
+         "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
+         "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
+         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", "")})
     return row["id"]
 
 
 async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
-            "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int"}
+            "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")

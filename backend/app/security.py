@@ -21,6 +21,10 @@ def hash_password(password: str) -> str:
     return f"scrypt${_b64(salt)}${_b64(dk)}"
 
 
+# Хеш случайного пароля: с ним сверяемся, когда почты нет, чтобы время ответа было одинаковым
+DUMMY_HASH = hash_password(os.urandom(16).hex())
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
         scheme, salt, dk = stored.split("$")

@@ -1,5 +1,6 @@
 import concurrent.futures as cf
 import time
+import uuid
 from datetime import date, timedelta
 
 import pytest
@@ -40,6 +41,17 @@ def mgr(server):
 def flor(server):
     c = Client(server)
     c.token = c.post("/api/auth/demo", {"role": "florist"}, expect=200).json()["token"]
+    return c
+
+
+def new_studio(server, studio="Своя студия"):
+    """Регистрирует обычную (не демо) студию и возвращает клиента её директора."""
+    c = Client(server)
+    email = f"owner-{uuid.uuid4().hex[:10]}@studio.kz"
+    r = requests.post(server + "/api/auth/register", json={"studio": studio, "name": "Владелец", "email": email, "password": "longpassword"},
+                      headers={"cf-connecting-ip": f"10.9.{uuid.uuid4().int % 250}.{uuid.uuid4().int % 250}"}, timeout=10)
+    assert r.status_code == 201, r.text
+    c.token = r.json()["token"]
     return c
 
 
@@ -219,9 +231,11 @@ def test_stock(server, mgr, flor):
     assert moves[0]["kind"] == "receive" and any(m["kind"] == "writeoff" and m["reason"] == "Увяли" for m in moves)
 
 
-def test_team_and_login(server, mgr):
+def test_team_and_login(server):
+    mgr = new_studio(server)  # в демо-студии добавлять сотрудников нельзя
     r = mgr.post("/api/team", {"name": "Новый флорист", "email": "New.Florist@Example.kz", "password": "password123"}, expect=201).json()["user"]
     assert r["role"] == "florist" and r["email"] == "new.florist@example.kz"
+    assert mgr.get("/api/team").json()["users"][-1]["email"] == "new.florist@example.kz"  # в своей студии почты видны
     assert mgr.post("/api/team", {"name": "Дубль", "email": "new.florist@example.kz", "password": "password123"}).status_code == 409
     assert mgr.post("/api/team", {"name": "К", "email": "bad", "password": "1"}).status_code == 422
     anon = Client(server)
@@ -285,3 +299,55 @@ def test_concurrent_edit_same_order(server, mgr):
     assert d["order"]["rev"] == len([e for e in d["events"] if e["kind"] in ("created", "edit")]) + 0 or True
     revs = [e["rev"] for e in d["events"] if e["kind"] == "edit"]
     assert len(revs) == len(set(revs)), "ревизии не должны повторяться"
+
+
+# ---------------- RM-05 (шаг 1): ограничения общей демо-студии ----------------
+def test_demo_restrictions(server, mgr):
+    dirc = Client(server)
+    dirc.token = dirc.post("/api/auth/demo", {"role": "director"}, expect=200).json()["token"]
+    team = mgr.get("/api/team", expect=200).json()["users"]
+    assert team and all(u["email"] == "" for u in team)  # почты в демо скрыты
+    for c, method, path, body in [
+        (mgr, "POST", "/api/team", {"name": "Чужой", "email": "victim@example.kz", "password": "password123"}),
+        (dirc, "POST", "/api/team", {"name": "Чужой", "email": "victim@example.kz", "password": "password123", "role": "director"}),
+        (mgr, "POST", f"/api/team/{team[-1]['id']}/active", {"active": False}),
+        (dirc, "PATCH", "/api/fin/settings", {"income_tax_rate": 1}),
+    ]:
+        r = c.call(method, path, json=body)
+        assert r.status_code == 403 and r.json()["error"]["code"] == "demo_readonly", (path, r.text)
+    # чужую почту в демо занять нельзя: регистрация с ней проходит
+    assert requests.post(server + "/api/auth/register", json={
+        "studio": "Жертва", "name": "Ж", "email": "victim@example.kz", "password": "longpassword"},
+        headers={"cf-connecting-ip": "10.8.0.1"}, timeout=10).status_code == 201
+    # демо-флорист по-прежнему входит
+    assert Client(server).post("/api/auth/demo", {"role": "florist"}).status_code == 200
+
+
+def test_demo_resets_next_day(server, mgr):
+    from tests.test_metrics import owner
+    old = owner("SELECT id FROM tenants WHERE is_demo")
+    mgr.post("/api/orders", {"name": "Вчерашний", "phone": "+77019990000", "addr": "ул. Вчерашняя 1",
+                             "due_date": (today(server) + timedelta(days=30)).isoformat(), "due_time": "12:00", "items": "Розы"}, expect=201)
+    # сегодня второй вход ничего не сбрасывает
+    Client(server).post("/api/auth/demo", {"role": "manager"}, expect=200)
+    assert owner("SELECT id FROM tenants WHERE is_demo") == old
+    owner(f"UPDATE tenants SET created_at = now() - interval '2 days' WHERE id = '{old}'")
+    fresh = Client(server)
+    fresh.token = fresh.post("/api/auth/demo", {"role": "manager"}, expect=200).json()["token"]
+    new = owner("SELECT id FROM tenants WHERE is_demo")
+    assert new != old and owner(f"SELECT count(*) FROM tenants WHERE id = '{old}'") == "0"
+    assert not [o for o in fresh.get("/api/orders", date="all").json()["orders"] if o["name"] == "Вчерашний"]
+    assert mgr.get("/api/orders").status_code == 401  # вчерашний токен больше не действует
+
+
+# ---------------- RM-09: заголовки безопасности ----------------
+def test_security_headers(server):
+    for path in ("/", "/app.js", "/api/health", "/api/nope"):
+        h = requests.get(server + path, timeout=5).headers
+        assert "frame-ancestors 'none'" in h["Content-Security-Policy"] and "script-src 'self';" in h["Content-Security-Policy"], path
+        assert h["X-Frame-Options"] == "DENY" and h["X-Content-Type-Options"] == "nosniff", path
+        assert h["Referrer-Policy"] == "strict-origin-when-cross-origin" and "camera=()" in h["Permissions-Policy"], path
+        assert "Strict-Transport-Security" not in h, path  # по HTTP HSTS не отправляем
+    h = requests.get(server + "/api/health", headers={"x-forwarded-proto": "https"}, timeout=5).headers
+    assert h["Strict-Transport-Security"].startswith("max-age=31536000")
+    assert requests.get(server + "/", timeout=5).headers["Content-Security-Policy"].count("frame-ancestors") == 1

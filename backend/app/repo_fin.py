@@ -18,7 +18,7 @@ async def save_settings(s, tid, data: dict):
 async def revenue(s, a, b) -> dict:
     return await s.one(
         "SELECT count(*)::int AS orders, coalesce(sum(price), 0)::bigint AS revenue, "
-        "coalesce(sum(price) FILTER (WHERE pay <> 'Оплачено'), 0)::bigint AS unpaid "
+        "coalesce(sum(price - least(paid, price)) FILTER (WHERE pay <> 'Оплачено'), 0)::bigint AS unpaid "
         "FROM orders WHERE status = 'done' AND due_date BETWEEN CAST(:a AS text)::date AND CAST(:b AS text)::date", {"a": a, "b": b})
 
 
@@ -48,7 +48,7 @@ async def pipeline(s, a, b) -> dict:
 
 async def unpaid_orders(s, limit=30):
     return await s.fetch(
-        "SELECT id, number, name, phone, due_date, price, pay, status FROM orders "
+        "SELECT id, number, name, phone, due_date, price, paid, price - least(paid, price) AS due, pay, status FROM orders "
         "WHERE status IN ('done','delivery','ready') AND pay <> 'Оплачено' AND price > 0 ORDER BY due_date, number LIMIT CAST(:l AS text)::int", {"l": limit})
 
 
@@ -76,13 +76,20 @@ async def entries_by_month(s, a, b):
         "WHERE day BETWEEN CAST(:a AS text)::date AND CAST(:b AS text)::date GROUP BY 1, 2, 3", {"a": a, "b": b})
 
 
-async def add_entry(s, tid, user, *, kind, category, amount, day, account, note="", source="manual", ref_id=None, ref_month=None):
-    return await s.one(
-        "INSERT INTO fin_entries (tenant_id, kind, category, amount, day, account, note, source, ref_id, ref_month, actor_id, actor_name) "
-        "VALUES (CAST(:t AS uuid), :k, :c, CAST(:a AS text)::bigint, CAST(:d AS text)::date, :acc, :n, :src, CAST(:r AS uuid), CAST(:rm AS text)::date, CAST(:u AS uuid), :un) "
-        f"RETURNING id, kind, category, amount::bigint AS amount, day, account, note, source, ref_id, ref_month, actor_name, created_at",
+ADDED_COLS = "id, kind, category, amount::bigint AS amount, day, account, note, source, ref_id, ref_month, actor_name, created_at"
+
+
+async def add_entry(s, tid, user, *, kind, category, amount, day, account, note="", source="manual", ref_id=None, ref_month=None, idem=None):
+    """idem — ключ повтора: та же операция, отправленная повторно, не записывается второй раз (возвращается первая)."""
+    row = await s.one(
+        "INSERT INTO fin_entries (tenant_id, kind, category, amount, day, account, note, source, ref_id, ref_month, actor_id, actor_name, idem) "
+        "VALUES (CAST(:t AS uuid), :k, :c, CAST(:a AS text)::bigint, CAST(:d AS text)::date, :acc, :n, :src, CAST(:r AS uuid), CAST(:rm AS text)::date, CAST(:u AS uuid), :un, CAST(:idem AS text)) "
+        f"ON CONFLICT (tenant_id, idem) WHERE idem IS NOT NULL DO NOTHING RETURNING {ADDED_COLS}",
         {"t": tid, "k": kind, "c": category, "a": amount, "d": day, "acc": account, "n": note, "src": source, "r": ref_id, "rm": ref_month,
-         "u": user["id"] if user else None, "un": user["name"] if user else "Система"})
+         "u": user["id"] if user else None, "un": user["name"] if user else "Система", "idem": idem})
+    if row is None and idem:
+        row = await s.one(f"SELECT {ADDED_COLS}, true AS repeat FROM fin_entries WHERE idem = CAST(:idem AS text)", {"idem": idem})
+    return row
 
 
 async def get_entry(s, eid):

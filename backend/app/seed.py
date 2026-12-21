@@ -12,11 +12,17 @@ DEMO_STUDIO = "Демо-студия «Лотос»"
 
 
 async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, channel, price, pay="Оплачено", pack="", card="", comment="",
-                 status="new", sent=False, acked=False, edits=None):
-    from .domain.rules import validate_order
-    clean, err = validate_order({"name": name, "phone": phone, "addr": addr, "due_date": day.isoformat(), "due_time": time, "items": items,
-                                 "pack": pack, "card": card, "comment": comment, "channel": channel, "pay": pay, "price": price},
-                                day, allow_past=True)
+                 status="new", sent=False, acked=False, edits=None, paid=None, pay_method="Kaspi", recipient_name="", recipient_phone="",
+                 delivery="delivery"):
+    from .domain.rules import settle_payment, validate_order
+    body = {"name": name, "phone": phone, "addr": addr, "due_date": day.isoformat(), "due_time": time, "items": items,
+            "pack": pack, "card": card, "comment": comment, "channel": channel, "pay": pay, "price": price,
+            "recipient_name": recipient_name, "recipient_phone": recipient_phone, "delivery": delivery,
+            "pay_method": pay_method if pay != "Не оплачено" or paid else ""}
+    if paid is not None:
+        body["paid"] = paid
+    clean, err = validate_order(body, day, allow_past=True)
+    err.update(settle_payment(clean))
     assert not err, err
     cid = await repo.upsert_client(s, tid, clean["name"], clean["phone"])
     oid = await repo.insert_order(s, tid, mgr, clean, cid)
@@ -44,9 +50,9 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
                  channel="Instagram", price=24000, pack="Белая", card="С днём рождения!", status="done", sent=True, acked=True)
     await _order(s, tid, mgr, flor, day=today, time="15:00", name="Алия К.", phone="+77000000001", addr="ул. Абая 12, кв. 12", items="Розы красные, 15 шт.",
                  channel="Instagram", price=24000, pack="Крафт", card="С днём рождения, мама!", comment="Позвонить за 10 минут",
-                 status="assembling", sent=True, acked=True)
-    await _order(s, tid, mgr, flor, day=today, time="16:30", name="Данияр С.", phone="+77000000002", addr="мкр. Самал-2, 15", items="Тюльпаны, 25 шт.",
-                 channel="WhatsApp", price=15000, pay="Не оплачено")
+                 recipient_name="Гульнара (мама)", recipient_phone="+77000000011", status="assembling", sent=True, acked=True)
+    await _order(s, tid, mgr, flor, day=today, time="16:30", name="Данияр С.", phone="+77000000002", addr="", items="Тюльпаны, 25 шт.",
+                 channel="WhatsApp", price=15000, pay="Не оплачено", delivery="pickup", comment="Заберёт сам после работы")
     await _order(s, tid, mgr, flor, day=today, time="18:00", name="Мадина Т.", phone="+77000000003", addr="пр. Республики 5", items="Пионы, 9 шт.",
                  channel="Telegram", price=27000, pack="Белая")
     await _order(s, tid, mgr, flor, day=today, time="14:00", name="Ербол А.", phone="+77000000004", addr="ул. Кенесары 7", items="Букет «Нежность»",
@@ -58,7 +64,8 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
     await _order(s, tid, mgr, flor, day=today, time="11:00", name="Камила Р.", phone="+77000000007", addr="ул. Богенбай батыра 9", items="Хризантемы, 11 шт.",
                  channel="WhatsApp", price=12000, status="done", sent=True, acked=True)
     await _order(s, tid, mgr, flor, day=tm, time="10:00", name="Нурлан М.", phone="+77000000008", addr="пр. Туран 37", items="Розы белые, 21 шт.",
-                 channel="Телефон", price=36000, pay="Предоплата", card="Любимой жене")
+                 channel="Телефон", price=36000, paid=10000, card="Любимой жене",
+                 recipient_name="Жанар М.", recipient_phone="+77000000012")
     for name, unit, qty, mn in [("Розы красные", "шт", 40, 20), ("Розы белые", "шт", 12, 15), ("Пионы", "шт", 18, 10), ("Тюльпаны", "шт", 60, 30),
                                 ("Хризантемы", "шт", 25, 15), ("Герберы", "шт", 8, 10), ("Бумага крафт", "м", 30, 10), ("Лента атласная", "рул", 14, 5)]:
         await repo.add_stock_item(s, tid, name, unit, qty, mn)
@@ -150,6 +157,8 @@ async def ensure_director(s, tid: str, today: date):
 async def ensure_demo(s, settings: Settings, today: date) -> str:
     """Создаёт демо-студию, если её нет. Безопасно при параллельных вызовах (advisory lock)."""
     await s.run("SELECT pg_advisory_xact_lock(727001)")
+    # демо-студия живёт один день: первый вход после полуночи начинает с чистых данных
+    await s.one("SELECT reset_demo_if_stale(CAST(:h AS text)::int) AS reset", {"h": settings.tz_offset_hours})
     row = await s.one("SELECT demo_tenant_id() AS t")
     if row and row["t"]:
         await ensure_director(s, row["t"], today)
