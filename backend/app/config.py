@@ -15,6 +15,9 @@ class Settings:
     demo_mode: bool = field(default_factory=lambda: _bool(os.environ.get("DEMO_MODE"), True))
     tz_offset_hours: int = field(default_factory=lambda: int(os.environ.get("TZ_OFFSET_HOURS", "5")))  # Казахстан: UTC+5
     token_ttl_hours: int = field(default_factory=lambda: int(os.environ.get("TOKEN_TTL_HOURS", str(24 * 14))))
+    # Заголовок с настоящим IP клиента, который выставляет доверенный прокси (Render работает за Cloudflare).
+    # Пусто — брать последний адрес из X-Forwarded-For (его добавляет ближайший прокси), иначе адрес соединения.
+    client_ip_header: str = field(default_factory=lambda: os.environ.get("CLIENT_IP_HEADER", "cf-connecting-ip").strip().lower())
     static_dir: str = field(default_factory=lambda: os.environ.get(
         "STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "..", "frontend")))
 

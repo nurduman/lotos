@@ -6,11 +6,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from . import repo
+from . import limits, repo
 from .config import Settings
 from .domain import experiments, rules
 from .errors import ApiError, Conflict
-from .security import hash_password, make_token, verify_password
+from .security import DUMMY_HASH, hash_password, make_token, verify_password
 
 
 @dataclass
@@ -22,6 +22,9 @@ class Ctx:
     query: dict = field(default_factory=dict)
     body: dict = field(default_factory=dict)
     ip: str = ""
+    db: object = None
+    # вызываются после отката, если обработчик завершился ошибкой ApiError (например, записать неудачный вход)
+    on_error: list = field(default_factory=list)
 
     @property
     def now(self) -> datetime:
@@ -154,12 +157,16 @@ def _login_result(c: Ctx, u: dict, t: dict):
 @route("POST", "/api/auth/login", auth=False)
 async def login(c: Ctx):
     need(c.body, "email", "password")
-    email = str(c.body["email"]).strip().lower()
-    _throttle(f"{c.ip}|{email}")
+    email = str(c.body["email"]).strip().lower()[:200]
+    keys = limits.login_keys(c.settings.jwt_secret, c.ip, email)
+    await limits.check(c.s, keys, limits.LOGIN_RULES, limits.TOO_MANY_LOGIN)
     u = await repo.auth_by_email(c.s, email)
-    ok = bool(u) and u["active"] and await asyncio.to_thread(verify_password, str(c.body["password"]), u["pw_hash"])
-    if not ok:
+    # для неизвестной почты тоже считаем scrypt: по времени ответа нельзя узнать, есть ли такая почта
+    pw_ok = await asyncio.to_thread(verify_password, str(c.body["password"]), u["pw_hash"] if u else DUMMY_HASH)
+    if not (u and u["active"] and pw_ok):
+        c.on_error.append(lambda: limits.record(c.db, keys.values()))
         raise ApiError(401, "bad_credentials", "Неверная почта или пароль")
+    await limits.clear(c.s, [keys["ip_email"]])
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
     return _login_result(c, u, t)
@@ -198,7 +205,10 @@ async def register(c: Ctx):
         errs["password"] = "Пароль — минимум 8 символов"
     if errs:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errs)
-    _throttle(f"reg|{c.ip}", limit=10, window=3600)
+    reg = {"reg_ip": limits.key(c.settings.jwt_secret, "reg_ip", c.ip)}
+    await limits.check(c.s, reg, limits.REGISTER_RULES, limits.TOO_MANY_REGISTER)
+    await c.s.run("INSERT INTO auth_attempts (key) VALUES (CAST(:k AS text))", {"k": reg["reg_ip"]})  # успех: в этой же транзакции
+    c.on_error.append(lambda: limits.record(c.db, reg.values()))  # ошибка: после отката
     if await repo.auth_by_email(c.s, email):
         raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
     h = await asyncio.to_thread(hash_password, pw)

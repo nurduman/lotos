@@ -28,9 +28,23 @@ def _err(status: int, code: str, message: str, fields=None, extra=None) -> JSONR
     return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def client_ip(request: Request, settings: Settings) -> str:
+    """IP клиента для ограничения попыток. Первый адрес X-Forwarded-For клиент может подставить сам,
+    поэтому берём заголовок доверенного прокси или последний адрес цепочки (его дописал ближайший прокси)."""
+    if settings.client_ip_header:
+        v = request.headers.get(settings.client_ip_header, "").strip()
+        if v:
+            return v[:64]
+    xff = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    if xff:
+        return xff[-1][:64]
+    return request.client.host if request.client else ""
+
+
 def _make_endpoint(r, db: Database, settings: Settings):
     async def endpoint(request: Request):
         t0 = time.perf_counter()
+        ctx = None
         try:
             claims = None
             if r.auth:
@@ -50,7 +64,7 @@ def _make_endpoint(r, db: Database, settings: Settings):
                         return _err(400, "bad_json", "Не удалось прочитать запрос")
                     if not isinstance(body, dict):
                         return _err(400, "bad_json", "Не удалось прочитать запрос")
-            ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()) or (request.client.host if request.client else "")
+            ip = client_ip(request, settings)
             async with db.session(claims["tid"] if claims else None) as s:
                 user = None
                 if claims:
@@ -60,13 +74,18 @@ def _make_endpoint(r, db: Database, settings: Settings):
                     if r.roles and u["role"] not in r.roles:
                         return _err(403, "forbidden", "Это действие недоступно для вашей роли")
                     user = u
-                ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip)
+                ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip, db=db)
                 res = await r.fn(ctx)
             status, data = res if isinstance(res, tuple) else (200, res)
             resp = JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
             resp.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - t0) * 1000:.0f}"
             return resp
         except ApiError as e:
+            for fn in (ctx.on_error if ctx else []):
+                try:
+                    await fn()
+                except Exception:
+                    log.exception("on_error hook failed in %s %s", r.method, r.path)
             return _err(e.status, e.code, e.message, e.fields, e.extra)
         except Conflict:
             return _err(409, "conflict", "Не удалось сохранить: данные конфликтуют. Обновите страницу и повторите.")
