@@ -1,8 +1,6 @@
 name: CI
 on:
-  push:
-    branches: [main]
-  pull_request:
+  push:          # любая ветка, в т.ч. ветки PR из этого репозитория
   workflow_dispatch:
 permissions:
   contents: read

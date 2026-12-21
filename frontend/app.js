@@ -426,7 +426,7 @@ pages.new = async () => {
     if (confirm) body.confirm_duplicate = true;
     try {
       const r = await api('POST', '/orders', body, { timeout: 20000 });
-      toast(send ? `Заказ №${r.order.number} создан и отправлен флористу` : `Заказ №${r.order.number} сохранён`, 'good');
+      toast(r.repeat ? `Заказ №${r.order.number} уже сохранён` : send ? `Заказ №${r.order.number} создан и отправлен флористу` : `Заказ №${r.order.number} сохранён`, 'good');
       go('order', r.order.id);
     } catch (e) {
       busy(btn, false); $('#save').disabled = $('#save-send').disabled = false;
@@ -492,17 +492,34 @@ pages.order = async (id, my) => {
     const vals = { ...o, phone: fmtPhone(o.phone) };
     $('#details').innerHTML = `<h2>Изменить заказ</h2><div class="grid2" id="form">${FIELDS.map(f => fieldHtml(f, vals[f.k] ?? '')).join('')}${fieldHtml({ k: 'channel', label: 'Канал', select: 'channels' }, '').replace(/<select[\s\S]*<\/select>/, `<select id="f-channel" data-f="channel">${S.cfg.channels.map(c => `<option ${c === o.channel ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`)}</div><datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist>
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
+      <div id="stale"></div>
       <div class="row wrap" style="margin-top:10px"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
     bindDays($('#details'));
     const formId = newId(); watchStart($('#details'), $('#form'), 'edit', formId);
+    /* Отправляем только изменённые поля и версию, с которой начали (base_rev): чужие правки не затираются */
+    let baseRev = o.rev, baseline = collect($('#form'));
     $('#cancel').onclick = () => { editing = false; draw(); };
     $('#save').onclick = async () => {
+      const now = collect($('#form')), changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== baseline[k]));
+      if (changed.price === '') delete changed.price;
+      if (!Object.keys(changed).length) { editing = false; toast('Изменений нет'); draw(); return; }
       const btn = $('#save'); busy(btn, true, 'Сохраняем…'); S.busy = true;
-      const body = { ...collect($('#form')), form_id: formId }; if (body.price === '') delete body.price; if (notifyable) body.notify = $('#notify').checked;
+      const body = { ...changed, base_rev: baseRev, form_id: formId }; if (notifyable) body.notify = $('#notify').checked;
       try {
         const r = await api('PATCH', '/orders/' + id, body);
         editing = false; toast(!r.changed ? 'Изменений нет' : r.notified ? 'Сохранено. Флорист уведомлён' : 'Сохранено', 'good'); await load(); draw();
-      } catch (e) { busy(btn, false); if (e.status === 422) { fieldErrors($('#details'), e.fields); toast('Проверьте выделенные поля', 'bad'); } else toast(errMsg(e), 'bad'); }
+      } catch (e) {
+        busy(btn, false);
+        if (e.status === 409 && e.code === 'stale') {
+          // Заказ изменил другой сотрудник: поля, которые вы не трогали, берём свежие; ваши спорные значения оставляем
+          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone) };
+          $$('[data-f]', $('#form')).forEach(el => { const k = el.dataset.f; if (now[k] === baseline[k] && k in fresh) el.value = fresh[k] ?? ''; });
+          d.order = e.data.order; baseRev = e.data.order.rev;
+          baseline = Object.fromEntries(Object.keys(now).map(k => [k, String(fresh[k] ?? '')]));
+          $('#stale').innerHTML = `<div class="alert warn" role="alert" style="margin-top:10px"><b>Пока вы редактировали, заказ изменили</b>${diffHtml(e.data.theirs)}<div class="small" style="margin-top:4px">${esc([...new Set(e.data.theirs.map(c => c.actor))].join(', '))}. Проверьте выделенные поля: оставьте своё значение или исправьте и сохраните ещё раз.</div></div>`;
+          fieldErrors($('#details'), e.fields);
+        } else if (e.status === 422) { fieldErrors($('#details'), e.fields); toast('Проверьте выделенные поля', 'bad'); } else toast(errMsg(e), 'bad');
+      }
       finally { S.busy = false; }
     };
   };
@@ -722,12 +739,12 @@ pages.fin = async (_, my) => {
 
 /* операции */
 function entryModal(kind, after) {
-  const m = S.fin.meta, cats = kind === 'income' ? m.income_cats : m.expense_cats;
+  const m = S.fin.meta, cats = kind === 'income' ? m.income_cats : m.expense_cats, idem = newId(); // повтор того же окна не запишет операцию дважды
   formModal({ title: kind === 'income' ? 'Новый доход' : 'Новый расход', submit: 'Сохранить', okMsg: 'Операция добавлена',
     body: `<div class="grid2">${fld('category', 'Статья', `<select id="x-category" data-k="category">${optList(cats)}</select>`)}${fld('amount', 'Сумма, ₸', '<input id="x-amount" data-k="amount" type="number" min="1" inputmode="numeric" placeholder="0">')}
       ${fld('day', 'Дата', `<input id="x-day" data-k="day" type="date" value="${S.today}">`)}${fld('account', 'Счёт', `<select id="x-account" data-k="account">${optList(m.accounts)}</select>`)}</div>
       ${fld('note', 'Комментарий', '<input id="x-note" data-k="note" type="text" maxlength="300" placeholder="Поставщик, № счёта…">')}${kind === 'income' ? '<p class="muted small">Выручку по заказам вносить не нужно — она считается автоматически.</p>' : ''}`,
-    onOk: async v => { await api('POST', '/fin/entries', { kind, ...v }); await after(); } });
+    onOk: async v => { await api('POST', '/fin/entries', { kind, ...v, idem }); await after(); } });
 }
 const SRC = { recurring: 'постоянный', payroll: 'зарплата', tax: 'налог', stock: 'склад' };
 pages.money = async (_, my) => {
@@ -858,9 +875,10 @@ pages.taxes = async (_, my) => {
     const save = async body => { const r = await api('PATCH', '/fin/settings', body); S.fin.meta.settings = r.settings; toast('Ставки сохранены', 'good'); await load(); };
     $('#sf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#sf'), {}); const b = $('button[type=submit]', e.target); busy(b, true); try { await save(Object.fromEntries(new FormData(e.target))); } catch (x) { busy(b, false); if (x.fields) fieldErrors($('#sf'), x.fields); toast(errMsg(x), 'bad'); } };
     $('#reset').onclick = () => save(m.defaults).catch(x => toast(errMsg(x), 'bad'));
-    $('#payTax')?.addEventListener('click', () => formModal({ title: `Уплата налога: ${d.label.toLowerCase()}`, submit: 'Сохранить', okMsg: 'Уплата отмечена, расход добавлен',
+    $('#payTax')?.addEventListener('click', (_, idem = newId()) => formModal({ // idem — один на окно: повторное нажатие не запишет уплату дважды
+      title: `Уплата налога: ${d.label.toLowerCase()}`, submit: 'Сохранить', okMsg: 'Уплата отмечена, расход добавлен',
       body: `<div class="grid2">${fld('amount', 'Сумма, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" value="${d.due}">`)}${fld('day', 'Дата', `<input id="x-day" data-k="day" type="date" value="${S.today}">`)}</div>${fld('account', 'Со счёта', `<select id="x-account" data-k="account">${optList(m.accounts, 'Расчётный счёт')}</select>`)}`,
-      onOk: async v => { await api('POST', '/fin/taxes/pay', { period: f.taxPeriod, ref: d.start, ...v }); await load(); } }));
+      onOk: async v => { await api('POST', '/fin/taxes/pay', { period: f.taxPeriod, ref: d.start, ...v, idem }); await load(); } }));
   };
   await load();
 };

@@ -103,7 +103,7 @@ def test_parse_log_links_order_and_counts_changes(server, mgr):
     ev = json.loads(owner(f"SELECT props FROM product_events WHERE name = 'order_saved' AND props->>'form_id' = '{fid}'"))
     assert ev["parse_id"] == pid and ev["changed"] == 1
     # повторное использование parse_id не перезаписывает связь
-    body2 = {**body, "due_time": "17:30", "addr": "ул. Сейфуллина 8, кв. 99", "confirm_duplicate": True}
+    body2 = {**body, "form_id": uuid.uuid4().hex, "due_time": "17:30", "addr": "ул. Сейфуллина 8, кв. 99", "confirm_duplicate": True}
     o2 = mgr.post("/api/orders", body2, expect=201).json()["order"]
     assert owner(f"SELECT order_id FROM parse_log WHERE id = '{pid}'") == o["id"] != o2["id"]
     # правка после сохранения — событие с названиями полей

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 from . import repo, repo_fin
 from .domain import finance as fin
-from .domain import rules
+from .domain import experiments, rules
 from .errors import ApiError, Conflict
 from .handlers import Ctx, route, uuid_ok
 
@@ -118,7 +118,8 @@ async def fin_entries(c: Ctx):
 @route("POST", "/api/fin/entries", roles=DIRECTOR)
 async def fin_entry_add(c: Ctx):
     f = _clean_entry(c)
-    return 201, {"entry": await repo_fin.add_entry(c.s, c.tid, c.user, **f)}
+    e = await repo_fin.add_entry(c.s, c.tid, c.user, **f, idem=experiments.form_id(c.body.get("idem")))
+    return (200 if e.pop("repeat", False) else 201), {"entry": e}
 
 
 @route("DELETE", "/api/fin/entries/{id}", roles=DIRECTOR)
@@ -413,8 +414,9 @@ async def fin_taxes_pay(c: Ctx):
     if acc not in fin.ACCOUNTS:
         raise ApiError(422, "validation", "Выберите счёт", {"account": "?"})
     e = await repo_fin.add_entry(c.s, c.tid, c.user, kind="expense", category="Налог с дохода", amount=amount, day=_day(c.body.get("day"), c),
-                                 account=acc, note=f"Налог за {fin.period_label(kind, a).lower()}", source="tax", ref_month=a.isoformat())
-    return 201, {"entry": e}
+                                 account=acc, note=f"Налог за {fin.period_label(kind, a).lower()}", source="tax", ref_month=a.isoformat(),
+                                 idem=experiments.form_id(c.body.get("idem")))
+    return (200 if e.pop("repeat", False) else 201), {"entry": e}
 
 
 @route("PATCH", "/api/fin/settings", roles=DIRECTOR)

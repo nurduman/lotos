@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -31,7 +32,7 @@ def pg(args, **kw):
 def reset_db():
     r = pg(["-d", "postgres", "-c", "DROP DATABASE IF EXISTS crm_test WITH (FORCE)", "-c", "CREATE DATABASE crm_test OWNER crm_owner ENCODING 'UTF8' TEMPLATE template0 LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8'"])
     assert r.returncode == 0, r.stderr
-    for f in ("001_init.sql", "002_finance.sql", "003_metrics.sql"):
+    for f in sorted(x for x in os.listdir(os.path.join(ROOT, "sql")) if re.fullmatch(r"0(?!00)\d\d_\w+\.sql", x)):
         r = pg(["-U", "crm_owner", "-d", "crm_test", "-f", os.path.join(ROOT, "sql", f)])
         assert r.returncode == 0, r.stderr
 

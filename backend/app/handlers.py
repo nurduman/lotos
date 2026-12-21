@@ -309,13 +309,22 @@ async def orders_create(c: Ctx):
     clean, errors = rules.validate_order(c.body, c.today)
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    # Повтор той же формы (двойной клик, повтор после обрыва связи) возвращает уже созданный заказ
+    fid = experiments.form_id(c.body.get("form_id"))
+    if fid:
+        await repo.xact_lock(c.s, f"order-form:{c.tid}:{fid}")
+        prev = await repo.order_by_form(c.s, fid)
+        if prev:
+            return 200, {"order": order_view(prev, "manager"), "repeat": True}
+    # Проверка дублей и вставка — под одной блокировкой на дату, иначе параллельные запросы проходят проверку вместе
+    await repo.xact_lock(c.s, f"order-day:{c.tid}:{clean['due_date']}")
     if not c.body.get("confirm_duplicate"):
         dups = rules.find_duplicates(clean, await repo.open_orders_on(c.s, clean["due_date"]))
         if dups:
             raise ApiError(409, "duplicate", "Похожий заказ уже есть", extra={"duplicates": [
                 {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
     client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
-    oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id)
+    oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
     o = await repo.get_order(c.s, oid)
     if c.body.get("send"):
@@ -360,6 +369,28 @@ async def order_get(c: Ctx):
             "unread_changes": events_view(unread, role), "unsent_changes": unsent if role != "florist" else []}
 
 
+async def _check_stale(c: Ctx, o: dict, clean: dict) -> None:
+    """Защита от потерянных правок. Клиент присылает base_rev — версию заказа, которую он открыл, — и только
+    изменённые поля. Если с тех пор заказ правили, но другие поля, правки объединяются. Если те же поля
+    изменились у обоих — 409 stale: показываем, что и кто поменял, ничего не перезаписывая."""
+    raw = c.body.get("base_rev")
+    if raw is None:
+        return  # старый клиент: прежнее поведение
+    try:
+        base = int(raw)
+    except (TypeError, ValueError):
+        raise ApiError(422, "validation", "Неверная версия заказа", {"base_rev": "Целое число"})
+    if base >= o["rev"]:
+        return
+    theirs = [dict(ch, actor=e["actor_name"]) for e in await repo.order_events(c.s, o["id"])
+              if e["kind"] == "edit" and (e["rev"] or 0) > base for ch in e["changes"]]
+    clash = {ch["field"] for ch in theirs if ch["field"] in clean and rules._norm(clean[ch["field"]]) != rules._norm(o.get(ch["field"]))}
+    if clash:
+        raise ApiError(409, "stale", "Пока вы редактировали, заказ изменил другой сотрудник. Проверьте поля и сохраните ещё раз.",
+                       {f: "Изменено другим сотрудником" for f in sorted(clash)},
+                       {"order": order_view(o, "manager"), "theirs": [ch for ch in theirs if ch["field"] in clash]})
+
+
 @route("PATCH", "/api/orders/{id}", roles=MANAGER)
 async def order_patch(c: Ctx):
     o = await _load(c, c.params["id"], lock=True)
@@ -370,6 +401,7 @@ async def order_patch(c: Ctx):
         errors["due_date"] = "Дата уже прошла"
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    await _check_stale(c, o, clean)
     diff = rules.diff_order(o, clean)
     if not diff:
         return {"order": order_view(o, "manager"), "changed": False}
