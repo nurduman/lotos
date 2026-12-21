@@ -5,7 +5,7 @@ from . import repo, repo_fin
 from .domain import finance as fin
 from .domain import experiments, rules
 from .errors import ApiError, Conflict
-from .handlers import Ctx, route, uuid_ok
+from .handlers import Ctx, deny_in_demo, route, uuid_ok
 
 DIRECTOR = ("director",)
 
@@ -421,6 +421,7 @@ async def fin_taxes_pay(c: Ctx):
 
 @route("PATCH", "/api/fin/settings", roles=DIRECTOR)
 async def fin_settings_patch(c: Ctx):
+    await deny_in_demo(c, "менять ставки налогов")
     clean, errs = fin.validate_settings(c.body)
     if errs:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errs)

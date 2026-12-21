@@ -150,6 +150,8 @@ async def ensure_director(s, tid: str, today: date):
 async def ensure_demo(s, settings: Settings, today: date) -> str:
     """Создаёт демо-студию, если её нет. Безопасно при параллельных вызовах (advisory lock)."""
     await s.run("SELECT pg_advisory_xact_lock(727001)")
+    # демо-студия живёт один день: первый вход после полуночи начинает с чистых данных
+    await s.one("SELECT reset_demo_if_stale(CAST(:h AS text)::int) AS reset", {"h": settings.tz_offset_hours})
     row = await s.one("SELECT demo_tenant_id() AS t")
     if row and row["t"]:
         await ensure_director(s, row["t"], today)

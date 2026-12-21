@@ -594,13 +594,28 @@ async def stock_moves(c: Ctx):
 
 
 # ---------------- команда ----------------
+async def is_demo(c: Ctx) -> bool:
+    t = await repo.tenant_info(c.s, c.tid)
+    return bool(t and t["is_demo"])
+
+
+async def deny_in_demo(c: Ctx, what: str) -> None:
+    """Демо-студия общая для всех: действия, которые меняют доступ или настройки для других, в ней закрыты."""
+    if await is_demo(c):
+        raise ApiError(403, "demo_readonly", f"В демо-студии нельзя {what}. Зарегистрируйте свою студию — это бесплатно.")
+
+
 @route("GET", "/api/team", roles=MANAGER)
 async def team_list(c: Ctx):
-    return {"users": await repo.list_team(c.s)}
+    users = await repo.list_team(c.s)
+    if await is_demo(c):  # почты в демо не показываем
+        users = [{**u, "email": ""} for u in users]
+    return {"users": users}
 
 
 @route("POST", "/api/team", roles=MANAGER)
 async def team_add(c: Ctx):
+    await deny_in_demo(c, "добавлять сотрудников")
     need(c.body, "name", "email", "password")
     name, email, pw = str(c.body["name"]).strip(), str(c.body["email"]).strip().lower(), str(c.body["password"])
     role = c.body.get("role", "florist")
@@ -625,6 +640,7 @@ async def team_add(c: Ctx):
 
 @route("POST", "/api/team/{id}/active", roles=MANAGER)
 async def team_active(c: Ctx):
+    await deny_in_demo(c, "отключать и включать сотрудников")
     uid = uuid_ok(c.params["id"])
     if uid == c.user["id"]:
         raise ApiError(409, "self", "Нельзя отключить самого себя")
