@@ -48,7 +48,7 @@ with sync_playwright() as p:
 
     # XSS: теги в данных показываются как текст
     evil = '<img src=x onerror=alert(1)> <script>alert(2)</script>'
-    pg.fill("#f-name", evil); pg.fill("#f-phone", "7015550000"); pg.fill("#f-addr", "ул. Тест 1"); pg.fill("#f-items", "Розы, 3 шт.")
+    pg.fill("#f-name", evil); pg.fill("#f-phone", "7015550000"); pg.fill("#ap-street", "ул. Тест"); pg.fill("#ap-house", "1"); pg.fill("#f-items", "Розы, 3 шт.")
     pg.click('[data-day="1"]'); pg.fill("#f-due_time", "12:00")
     # двойной клик: должен создаться один заказ
     pg.dblclick("#save"); pg.wait_for_selector("#details")

@@ -125,7 +125,7 @@ def scenario1(s):
             s.log("fail", "после раннего «Сохранить» нет никакой реакции")
     if p.get("skip_parse"):
         s.log("friction", "не заметил кнопку «Разобрать сообщение», заполняет карточку руками")
-        pg.fill("#f-name", "Асель М."); pg.fill("#f-items", "Пионы розовые, 15 шт."); pg.fill("#f-addr", "Абая 10 кв 5")
+        pg.fill("#f-name", "Асель М."); pg.fill("#f-items", "Пионы розовые, 15 шт."); pg.fill("#ap-street", "Абая"); pg.fill("#ap-house", "10"); pg.fill("#ap-apt", "5")
         s.click('[data-day="1"]'); pg.fill("#f-due_time", "18:00"); pg.fill("#f-pack", "Белая"); pg.fill("#f-card", "Люблю тебя")
     else:
         s.click("#parse")
@@ -134,7 +134,7 @@ def scenario1(s):
         got = {k: pg.input_value(f"#f-{k}") for k in ("items", "addr", "due_time", "pack", "card", "name", "phone")}
         fixes = []
         if "пион" not in got["items"].lower(): fixes.append("состав"); pg.fill("#f-items", "Пионы розовые, 15 шт.")
-        if "Абая" not in got["addr"]: fixes.append("адрес"); pg.fill("#f-addr", "ул. Абая 10, кв. 5")
+        if "Абая" not in got["addr"]: fixes.append("адрес"); pg.fill("#ap-street", "ул. Абая"); pg.fill("#ap-house", "10"); pg.fill("#ap-apt", "5")
         if got["due_time"] != "18:00": fixes.append(f"время (разобрано «{got['due_time'] or 'пусто'}»)"); pg.fill("#f-due_time", "18:00")
         if "Бел" not in got["pack"]: fixes.append("упаковка"); pg.fill("#f-pack", "Белая")
         if "Люблю" not in got["card"]: fixes.append("открытка"); pg.fill("#f-card", "Люблю тебя")
@@ -158,7 +158,7 @@ def scenario1(s):
             pg.wait_for_function("document.querySelector('#f-items').value.length > 0")
             if "пион" not in pg.input_value("#f-items").lower(): pg.fill("#f-items", "Пионы розовые, 15 шт.")
             if pg.input_value("#f-due_time") != "18:00": pg.fill("#f-due_time", "18:00")
-            if "Абая" not in pg.input_value("#f-addr"): pg.fill("#f-addr", "ул. Абая 10, кв. 5")
+            if "Абая" not in pg.input_value("#f-addr"): pg.fill("#ap-street", "ул. Абая"); pg.fill("#ap-house", "10"); pg.fill("#ap-apt", "5")
     if p["id"] not in (7,) or p.get("save_first"):
         pg.fill("#f-phone", p["phone"]); s.think()
     shown = pg.input_value("#f-phone")

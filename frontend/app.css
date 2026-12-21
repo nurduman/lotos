@@ -315,3 +315,15 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
   .tabbar a{min-height:48px;justify-content:center}
   input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number],input[type=date],input[type=time],input[type=search],select,textarea{font-size:16px}
 }
+/* Адрес доставки по частям: город и тип → улица с подсказками и дом → подъезд, этаж, квартира, домофон */
+.addr-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 var(--sp-3);background:var(--surface-2);border:1px solid var(--line2);border-radius:var(--r-md);padding:var(--sp-3) var(--sp-3) 0;margin-top:6px}
+.addr-grid .fld label{font-size:var(--fs-sm);font-weight:500}
+.addr-grid .ap-city,.addr-grid .ap-kind{grid-column:span 2}
+.addr-grid .ap-street{grid-column:span 3}
+.addr-grid[data-kind=house] .ap-entrance,.addr-grid[data-kind=house] .ap-floor,.addr-grid[data-kind=house] .ap-apt{display:none}
+.ac{position:relative}
+.ac-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);margin:0;padding:4px;list-style:none;background:#fff;border:1px solid var(--line-strong);border-radius:var(--r-md);box-shadow:var(--shadow);max-height:280px;overflow:auto}
+.ac-list li{padding:10px 12px;border-radius:var(--r-sm);cursor:pointer;min-height:var(--tap);display:flex;flex-direction:column;justify-content:center}
+.ac-list li span{font-size:var(--fs-xs);color:var(--muted)}
+.ac-list li:hover,.ac-list li[aria-selected=true]{background:var(--greenbg)}
+@media (max-width:600px){.addr-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.addr-grid .ap-street{grid-column:1/-1}.addr-grid .ap-city,.addr-grid .ap-kind{grid-column:span 1}}

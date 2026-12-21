@@ -54,7 +54,8 @@ with sync_playwright() as p:
     mg.fill("#msg", "Добрый день! Нужны 15 розовых пионов на завтра к 18:00. Привезти на ул. Абая 10, кв. 5. Упаковка белая. Открытку напишите: «Люблю тебя»")
     mg.click("#parse"); mg.wait_for_function("document.querySelector('#f-items').value.length > 0")
     check("разбор: состав", mg.input_value("#f-items") == "Пионы розовые, 15 шт.")
-    check("разбор: адрес", mg.input_value("#f-addr") == "ул. Абая 10, кв. 5")
+    check("разбор: адрес по полям", (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt")) == ("ул. Абая", "10", "5"),
+          (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt")))
     check("разбор: время", mg.input_value("#f-due_time") == "18:00")
     check("разбор: имя из чата", mg.input_value("#f-name") == "Асель М.")
     check("разбор: телефон помечен «заполните»", "заполните" in mg.inner_text('[data-fld="phone"]'))
@@ -140,7 +141,7 @@ with sync_playwright() as p:
     mg.locator("a.list-row", has_text="Алия").click(); mg.wait_for_selector("[data-rep]")
     check("клиент: история заказов", mg.locator("[data-rep]").count() == 2)
     mg.locator("[data-rep]").first.click(); mg.wait_for_selector("#f-items")
-    check("«Повторить» подставляет состав и адрес", "Розы красные" in mg.input_value("#f-items") and "Абая" in mg.input_value("#f-addr"))
+    check("«Повторить» подставляет состав и адрес", "Розы красные" in mg.input_value("#f-items") and "Абая" in mg.input_value("#ap-street") and (mg.input_value("#ap-house"), mg.input_value("#ap-apt")) == ("12", "12"), (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt"), mg.input_value("#f-addr")))
     mg.screenshot(path=OUT + "14_repeat.png")
 
     # ---------- менеджер: телефон ----------

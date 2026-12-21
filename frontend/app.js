@@ -301,7 +301,7 @@ const OF = {
   due_date: { label: 'Дата', req: 1, type: 'date' },
   due_time: { label: 'Время', req: 1, type: 'time' },
   addr: { label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
-  comment: { label: 'Комментарий', ph: 'Домофон, этаж, позвонить заранее', full: 1 },
+  comment: { label: 'Комментарий', ph: 'Позвонить за 30 минут, оставить у охраны', full: 1 },
   items: { label: 'Описание букета', ph: 'Монобукет в шляпной коробке; или состав, если цветов нет в списке', full: 1, area: 1, max: 300, hint: 'Обязательно, если не выбрали цветы со склада' },
   pack: { label: 'Упаковка', ph: 'Крафт', list: 'packs' },
   card: { label: 'Текст открытки', ph: 'С днём рождения, мама! Пусть каждый день будет таким же ярким, как эти цветы.', full: 1, area: 1, rows: 4, max: 500, hint: 'До 500 символов. Флорист перепишет текст на открытку как есть' },
@@ -336,7 +336,7 @@ function orderFormHtml(v = {}, { edit = false } = {}) {
       <div class="grid2 ${other ? '' : 'hide'}" id="rcp-box" style="margin-top:12px">${fh('recipient_name')}${fh('recipient_phone')}</div></fieldset>
     <fieldset class="sect"><legend><span class="sn" aria-hidden="true">3</span>Получение</legend>
       ${seg('delivery', [['delivery', 'Доставка'], ['pickup', 'Самовывоз']], pickup ? 'pickup' : 'delivery', 'Способ получения')}<input type="hidden" data-f="delivery" value="${pickup ? 'pickup' : 'delivery'}">
-      <div class="grid2" style="margin-top:12px">${fh('due_date')}${fh('due_time')}<div id="addr-box" class="${pickup ? 'hide' : ''}" style="grid-column:1/-1">${fh('addr')}</div>${fh('comment')}</div></fieldset>
+      <div class="grid2" style="margin-top:12px">${fh('due_date')}${fh('due_time')}<div id="addr-box" class="${pickup ? 'hide' : ''}" style="grid-column:1/-1">${addrHtml(v)}</div>${fh('comment')}</div></fieldset>
     <fieldset class="sect"><legend><span class="sn" aria-hidden="true">4</span>Букет</legend><div class="grid2">
       <div class="fld" data-fld="lines" style="grid-column:1/-1"><span class="lbl" id="lines-l">Цветы и материалы со склада</span>
         <div id="lines-box" class="lines" role="group" aria-labelledby="lines-l"></div><input type="hidden" data-f="lines" value="${esc(linesVal(v.lines))}">
@@ -346,6 +346,103 @@ function orderFormHtml(v = {}, { edit = false } = {}) {
       <div class="fld"><span class="lbl">Быстро отметить</span><div class="chips" id="pay-quick"><button type="button" class="chip" data-pq="0">Не оплачено</button><button type="button" class="chip" data-pq="full">Оплачено полностью</button></div></div></div>
       <div class="paysum" id="paysum" aria-live="polite"></div></fieldset>
     <datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist></div>`;
+}
+/* Адрес доставки по частям: город, улица и дом (с подсказками), подъезд, этаж, квартира, домофон, тип здания.
+   Строку адреса для курьера собирает сервер; в форме она нужна только для проверки дублей. */
+const ADDR_KINDS = [['flat', 'Квартира'], ['house', 'Частный дом'], ['office', 'Офис'], ['other', 'Другое']];
+const AP = ['city', 'street', 'house', 'entrance', 'floor', 'apt', 'intercom', 'kind'];
+const cities = () => { const c = S.tenant?.cities || ['Алматы', 'Астана'], my = S.tenant?.city; return my && !c.includes(my) ? [my, ...c] : c; };
+/* «г. Алматы, ул. Абая 10, кв. 5, подъезд 2» → части (для старых заказов и разбора переписки; менеджер проверит) */
+function splitAddr(text) {
+  let a = ` ${text || ''} `; const p = {};
+  const take = (re, k) => { const m = a.match(re); if (m) { p[k] = m[1]; a = a.replace(m[0], ' '); } };
+  take(/(?:кв\.?|квартира)\s*([\w\/-]{1,10})/i, 'apt');
+  if (!p.apt) { take(/(?:офис|оф\.)\s*([\w\/-]{1,10})/i, 'apt'); if (p.apt) p.kind = 'office'; }
+  take(/(?:подъезд|под\.)\s*(\d{1,3})/i, 'entrance');
+  take(/(?:этаж|эт\.)\s*(\d{1,3})/i, 'floor');
+  take(/домофон\s*([^,\s]{1,20})/i, 'intercom');
+  if (/частный дом/i.test(a)) { p.kind = 'house'; a = a.replace(/частный дом/i, ' '); }
+  const c = cities().find(x => new RegExp(`(^|[\\s,])(г\\.\\s*)?${x}([\\s,]|$)`, 'i').test(a));
+  if (c) { p.city = c; a = a.replace(new RegExp(`(г\\.\\s*)?${c}`, 'i'), ' '); }
+  a = a.replace(/[\s,]+$/, '').replace(/^[\s,]+/, '');
+  const h = a.match(/^(.*?)[\s,]+(?:д\.?|дом)?\s*(\d+[\wа-я]?(?:\/\d+[\wа-я]?)?)$/i);
+  if (h) { p.street = h[1].replace(/[\s,]+$/, ''); p.house = h[2]; } else if (a) p.street = a;
+  return p;
+}
+const addrParts = v => (v.addr_parts && Object.keys(v.addr_parts).length ? { ...v.addr_parts } : v.addr ? splitAddr(v.addr) : {});
+function addrHtml(v = {}) {
+  const p = addrParts(v), kind = p.kind || 'flat', city = p.city || S.tenant?.city || 'Алматы';
+  const part = (k, label, attrs = '') => `<div class="fld ap-${k}" data-fld="addr_${k}"><label for="ap-${k}">${label}</label><input id="ap-${k}" type="text" data-ap="${k}" value="${esc(p[k] || '')}" autocomplete="off" ${attrs}></div>`;
+  return `<div class="fld addr" data-fld="addr"><span class="lbl" id="addr-l">Адрес доставки<span class="req" aria-hidden="true"> *</span><span class="tag" data-tag="addr"></span></span>
+    <div class="addr-grid" role="group" aria-labelledby="addr-l" data-kind="${kind}">
+      <div class="fld ap-city" data-fld="addr_city"><label for="ap-city">Город</label><select id="ap-city" data-ap="city">${[...new Set([city, ...cities()])].map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fld ap-kind" data-fld="addr_kind"><label for="ap-kind">Тип здания</label><select id="ap-kind" data-ap="kind">${ADDR_KINDS.map(([k, l]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="fld ap-street" data-fld="addr_street"><label for="ap-street">Улица или микрорайон</label><div class="ac"><input id="ap-street" type="text" data-ap="street" value="${esc(p.street || '')}" placeholder="Начните вводить: Абая 10" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ap-list" maxlength="120"><ul class="ac-list hide" id="ap-list" role="listbox" aria-label="Подсказки адреса"></ul></div></div>
+      ${part('house', 'Дом', 'maxlength="20" placeholder="10/1"')}
+      ${part('entrance', 'Подъезд', 'maxlength="10" inputmode="numeric"')}${part('floor', 'Этаж', 'maxlength="10" inputmode="numeric"')}
+      ${part('apt', kind === 'office' ? 'Офис' : 'Квартира', 'maxlength="20"')}${part('intercom', 'Домофон', 'maxlength="20" placeholder="Код или номер"')}
+    </div><div class="hint" id="ap-hint" aria-live="polite"></div>
+    <input type="hidden" id="f-addr" data-f="addr" value="${esc(v.addr || '')}"><input type="hidden" data-f="addr_parts" value="${esc(apVal(v.addr_parts && Object.keys(v.addr_parts).length ? p : null))}"></div>`;
+}
+const apVal = p => (p ? JSON.stringify(Object.fromEntries(AP.filter(k => p[k]).map(k => [k, p[k]]))) : '');
+const composeAddr = p => [p.city, p.street, p.house, p.kind === 'house' && 'частный дом', p.entrance && `подъезд ${p.entrance}`, p.floor && `этаж ${p.floor}`,
+  p.apt && (p.kind === 'office' ? 'офис ' : 'кв. ') + p.apt, p.intercom && `домофон ${p.intercom}`].filter(Boolean).join(', ');
+function bindAddr(form) {
+  const box = $('.addr', form); if (!box) return;
+  const grid = $('.addr-grid', box), list = $('#ap-list', box), street = $('#ap-street', box), hint = $('#ap-hint', box);
+  const hAddr = $('[data-f=addr]', box), hParts = $('[data-f=addr_parts]', box);
+  let items = [], active = -1, timer, seq = 0;
+  const read = () => {
+    const p = Object.fromEntries(AP.map(k => [k, $(`[data-ap=${k}]`, box).value.trim().replace(/\s+/g, ' ')]));
+    if (p.kind === 'house') p.entrance = p.floor = p.apt = ''; // у частного дома нет подъезда и квартиры
+    return p;
+  };
+  const sync = (quiet = false) => {
+    const p = read(), any = p.street || p.house || p.apt || p.entrance;
+    hParts.value = any ? apVal(p) : ''; hAddr.value = any ? composeAddr(p) : '';
+    grid.dataset.kind = p.kind; $('label[for=ap-apt]', box).textContent = p.kind === 'office' ? 'Офис' : 'Квартира';
+    if (!quiet) hAddr.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const close = () => { list.classList.add('hide'); street.setAttribute('aria-expanded', 'false'); street.removeAttribute('aria-activedescendant'); active = -1; };
+  const draw = () => {
+    if (!items.length) return close();
+    list.innerHTML = items.map((x, i) => `<li role="option" id="ap-o${i}" data-i="${i}" aria-selected="${i === active}"><b>${esc(x.street)}${x.house ? ', ' + esc(x.house) : ''}</b>${x.source === 'history' ? `<span>${esc([x.apt && (x.kind === 'office' ? 'офис ' : 'кв. ') + x.apt, 'уже возили'].filter(Boolean).join(' · '))}</span>` : ''}</li>`).join('');
+    list.classList.remove('hide'); street.setAttribute('aria-expanded', 'true');
+    if (active >= 0) street.setAttribute('aria-activedescendant', 'ap-o' + active);
+  };
+  const pick = i => {
+    const x = items[i]; if (!x) return;
+    // история заказа знает и квартиру/подъезд; подсказка 2GIS — только улицу и дом
+    const keys = x.source === 'history' ? AP.filter(k => k !== 'city') : ['street', 'house'];
+    for (const k of keys) $(`[data-ap=${k}]`, box).value = x[k] || (k === 'kind' ? 'flat' : '');
+    close(); sync();
+    const next = !x.house ? '#ap-house' : x.source === 'history' ? '#ap-intercom' : $('#ap-entrance', box).offsetParent ? '#ap-entrance' : '#ap-intercom';
+    $(next, box)?.focus();
+  };
+  const ask = async () => {
+    const q = street.value.trim(), my = ++seq;
+    if (q.length < 3) { items = []; hint.textContent = ''; return close(); }
+    hint.textContent = 'Ищем адрес…';
+    try {
+      const r = await api('GET', `/address/suggest?q=${encodeURIComponent(q)}&city=${encodeURIComponent($('#ap-city', box).value)}`, undefined, { timeout: 4000, retry: false });
+      if (my !== seq) return;
+      items = r.items; active = -1; draw();
+      hint.textContent = r.warning || (r.provider === 'off' && !items.length ? 'Подсказки 2GIS не подключены — введите адрес вручную' : !items.length ? 'Ничего не нашли — проверьте написание или введите адрес вручную' : '');
+    } catch { if (my === seq) { items = []; close(); hint.textContent = 'Подсказки недоступны — введите адрес вручную'; } }
+  };
+  box.addEventListener('input', e => { if (!e.target.dataset.ap) return; sync(); if (e.target === street) { clearTimeout(timer); timer = setTimeout(ask, 300); } });
+  box.addEventListener('change', e => { if (e.target.dataset.ap === 'city' || e.target.dataset.ap === 'kind') sync(); });
+  street.addEventListener('keydown', e => {
+    if (list.classList.contains('hide')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; draw(); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(active); }
+    else if (e.key === 'Escape') { e.preventDefault(); clearTimeout(timer); seq++; close(); }
+  });
+  list.addEventListener('mousedown', e => e.preventDefault()); // не терять фокус поля до выбора
+  list.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) pick(+li.dataset.i); });
+  street.addEventListener('blur', () => { clearTimeout(timer); seq++; setTimeout(close, 150); });
+  form.addEventListener('addr:reset', () => { const p = hParts.value ? JSON.parse(hParts.value) : splitAddr(hAddr.value); for (const k of AP) { const el = $(`[data-ap=${k}]`, box); if (k === 'kind') el.value = p.kind || 'flat'; else if (k === 'city') { if (p.city) el.value = p.city; } else el.value = p[k] || ''; } sync(true); });
+  if (hAddr.value && !hParts.value) { sync(); hint.textContent = 'Адрес разложен по полям автоматически — проверьте'; }
 }
 /* Состав из склада: в форме хранится [{item_id, qty}] (скрытое поле), название и цену сервер берёт со склада */
 const linesVal = lines => JSON.stringify((Array.isArray(lines) ? lines : []).map(x => ({ item_id: x.item_id, qty: +x.qty })));
@@ -405,6 +502,7 @@ function bindOrderForm(root, saved) {
   const form = $('#form', root);
   bindDays(root);
   bindLines(form, saved);
+  bindAddr(form);
   const pressed = name => $(`[data-seg="${name}"] [aria-pressed="true"]`, form)?.dataset.val;
   const setSeg = (name, val) => {
     $$(`[data-seg="${name}"] button`, form).forEach(b => b.setAttribute('aria-pressed', b.dataset.val === val));
@@ -433,12 +531,17 @@ function collectOrder(root) {
   const form = $('#form', root); if (!form) return {}; // страницу уже сменили (отложенная проверка дублей)
   const v = collect(form);
   if ($('[data-seg="rcp"] [aria-pressed="true"]', root)?.dataset.val !== 'other') { v.recipient_name = ''; v.recipient_phone = ''; }
-  if (v.delivery === 'pickup') v.addr = '';
+  if (v.delivery === 'pickup') { v.addr = ''; v.addr_parts = '{}'; }
   if (v.paid === '') v.paid = '0';
   return v;
 }
 /* Строки формы → тело запроса API (состав со склада — массивом) */
-const orderBody = v => ('lines' in v ? { ...v, lines: JSON.parse(v.lines || '[]') } : v);
+const orderBody = v => {
+  const b = { ...v };
+  if ('lines' in b) b.lines = JSON.parse(b.lines || '[]');
+  if ('addr_parts' in b) { if (b.addr_parts) b.addr_parts = JSON.parse(b.addr_parts); else delete b.addr_parts; }
+  return b;
+};
 function dupBanner(root, dups) {
   const box = $('#dup', root);
   if (!box) return;
@@ -602,6 +705,7 @@ pages.new = async () => {
       for (const [k, v] of Object.entries(r.fields)) {
         if (k === 'delivery') { of.setSeg('delivery', v); continue; }
         const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); }
+        if (k === 'addr') { $('[data-f=addr_parts]', form).value = ''; form.dispatchEvent(new Event('addr:reset')); }
       }
       paint(); checkDup();
       if (window.innerWidth <= 900) $('#right').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -690,7 +794,7 @@ pages.order = async (id, my) => {
       ${alerts}<div class="two"><div class="stack"><div class="card" id="details"><h2>Детали</h2>
         ${grp('Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)))}
         ${grp('Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', phoneLink(o.recipient_phone)) : kv('Кто', 'Сам заказчик'))}
-        ${grp(DELIVERY_RU[o.delivery] || 'Получение', kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time}`) + (o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', esc(o.addr))) + kv('Комментарий', esc(o.comment)))}
+        ${grp(DELIVERY_RU[o.delivery] || 'Получение', kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time}`) + (o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', o.addr ? `${esc(o.addr)} <a class="small" href="https://2gis.kz/${(o.addr_parts || {}).city === 'Астана' ? 'astana' : 'almaty'}/search/${encodeURIComponent(o.addr)}" target="_blank" rel="noopener">на карте 2GIS</a>` : '')) + kv('Комментарий', esc(o.comment)))}
         ${grp('Букет', (o.lines?.length ? kv('Со склада', `<ul class="lines-list">${o.lines.map(x => `<li><span>${esc(x.name)} × ${x.qty} ${esc(x.unit)}</span><span class="muted">${x.price ? money(x.price * x.qty) : ''}</span></li>`).join('')}</ul><div class="muted small">По ценам склада: ${money(o.lines_total)}${o.stock_done ? ' · списано со склада' : ' · спишется, когда букет соберут'}</div>`) : '') + kv(o.lines?.length ? 'Описание' : 'Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', o.card ? `<span class="card-text">${esc(o.card)}</span>` : ''))}</div>
         <div class="card" id="payment"><div class="row between wrap"><h2 style="margin:0">Оплата</h2>${payBadge(o)}</div>
           <dl class="kv" style="margin-top:12px">${kv('Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}</dl>
@@ -753,13 +857,16 @@ pages.order = async (id, my) => {
         busy(btn, false);
         if (e.status === 409 && e.code === 'stale') {
           // Заказ изменил другой сотрудник: поля, которые вы не трогали, берём свежие; ваши спорные значения оставляем
-          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone), recipient_phone: fmtPhone(e.data.order.recipient_phone), lines: linesVal(e.data.order.lines) };
+          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone), recipient_phone: fmtPhone(e.data.order.recipient_phone), lines: linesVal(e.data.order.lines),
+            addr_parts: Object.keys(e.data.order.addr_parts || {}).length ? apVal(e.data.order.addr_parts) : '' };
           $$('[data-f]', $('#form')).forEach(el => { const k = el.dataset.f; if (now[k] === baseline[k] && k in fresh) el.value = fresh[k] ?? ''; });
-          $('#form').dispatchEvent(new Event('lines:reset'));
+          $('#form').dispatchEvent(new Event('lines:reset')); $('#form').dispatchEvent(new Event('addr:reset'));
           of.setSeg('delivery', $('[data-f=delivery]', $('#form')).value);
           of.setSeg('rcp', $('#f-recipient_name').value || $('#f-recipient_phone').value ? 'other' : 'self');
           d.order = e.data.order; baseRev = e.data.order.rev;
-          baseline = Object.fromEntries(Object.keys(now).map(k => [k, String(fresh[k] ?? '')]));
+          // адрес после обновления раскладывается по полям заново: нетронутый адрес сравниваем с тем, что стало в форме
+          const after = collectOrder($('#details'));
+          baseline = Object.fromEntries(Object.keys(now).map(k => [k, ['addr', 'addr_parts'].includes(k) && now[k] === baseline[k] ? after[k] : String(fresh[k] ?? '')]));
           $('#stale').innerHTML = `<div class="alert warn" role="alert" style="margin-top:10px"><b>Пока вы редактировали, заказ изменили</b>${diffHtml(e.data.theirs)}<div class="small" style="margin-top:4px">${esc([...new Set(e.data.theirs.map(c => c.actor))].join(', '))}. Проверьте выделенные поля: оставьте своё значение или исправьте и сохраните ещё раз.</div></div>`;
           fieldErrors($('#details'), e.fields);
         } else if (e.status === 422) { fieldErrors($('#details'), e.fields); toast('Проверьте выделенные поля', 'bad'); } else toast(errMsg(e), 'bad');
@@ -862,13 +969,13 @@ pages.clients = async (_, my) => {
 pages.client = async (id, my) => {
   const r = await api('GET', '/clients/' + id); if (stale(my)) return;
   const c = r.client;
-  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery, addr: o.addr, items: o.items, lines: o.lines, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
+  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery, addr: o.addr, addr_parts: o.addr_parts, items: o.items, lines: o.lines, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
   view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), esc(fmtPhone(c.phone)), `<button class="btn pri" id="again">Новый заказ</button>`)}
     <div class="two"><div class="card"><h2>История заказов (${r.orders.length})</h2>${r.orders.length ? r.orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(itemsText(o))}${o.pack ? ' · ' + esc(o.pack) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>'}</div>
       <div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" maxlength="500" placeholder="Любит пионы, не любит гипсофилу…">${esc(c.note)}</textarea></div>
         <div class="fld"><label for="bd">День рождения</label><input id="bd" type="date" value="${esc(c.birthday || '')}"></div><button class="btn pri" id="saveC">Сохранить</button></div></div>`;
   view().onclick = e => { const b = e.target.closest('[data-rep]'); if (b) repeat(r.orders.find(o => o.id === b.dataset.rep)); };
-  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), delivery: o.delivery, addr: o.addr, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
+  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), delivery: o.delivery, addr: o.addr, addr_parts: o.addr_parts, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
   $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value, birthday: $('#bd').value || null }); toast('Сохранено', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
 };
 
@@ -937,7 +1044,7 @@ pages.team = async (_, my) => {
       : `<div class="row wrap role-ctl">${u.id === S.user.id ? `<span class="badge ${{ manager: 'b-new', director: 'b-delivery', florist: 'b-ready' }[u.role]}">${ROLE_RU[u.role]}</span>`
         : `<select data-setrole="${u.id}" aria-label="Роль: ${esc(u.name)}">${['florist', 'manager', ...(iAmDir ? ['director'] : [])].map(k => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE_RU[k]}</option>`).join('')}</select>`}
         ${u.role !== 'florist' ? `<label class="chk-inline"><input type="checkbox" data-also="${u.id}" ${u.also_florist ? 'checked' : ''}> ещё и флорист</label>` : ''}</div>`;
-    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы заказов</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
       <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
       <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select></div>
       <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
@@ -1000,13 +1107,15 @@ pages.channels = async (_, my) => {
   let list = [...r.channels];
   const ro = S.tenant.is_demo;
   const draw = () => {
-    view().innerHTML = pageHead('Каналы заказов', 'Откуда приходят заказы: эти кнопки менеджер видит в новом заказе, по ним же — выручка по каналам') + `
+    view().innerHTML = pageHead('Каналы и город', 'Откуда приходят заказы: эти кнопки менеджер видит в новом заказе, по ним же — выручка по каналам') + `
       <div class="two"><div class="card"><h2>Ваш список</h2>${ro ? '<p class="muted small">В демо-студии список не меняется. Зарегистрируйте свою студию, чтобы настроить его.</p>' : ''}
         <ul class="chan-list">${list.map((c, i) => `<li><span class="grow">${esc(c)}</span>${ro ? '' : `<button class="btn sm ghost" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Выше: ${esc(c)}">↑</button><button class="btn sm ghost" data-rm="${i}" ${list.length > 1 ? '' : 'disabled'} aria-label="Убрать: ${esc(c)}">×</button>`}</li>`).join('')}</ul>
         ${ro ? '' : `<form id="chf" class="row" style="margin-top:12px" novalidate><input id="chn" maxlength="30" placeholder="Новый канал, например Wolt" aria-label="Новый канал"><button class="btn" type="submit">Добавить</button></form>
         <div class="form-actions"><button class="btn pri" id="chsave">Сохранить список</button><button class="btn ghost" id="chdef">Как по умолчанию</button></div>`}</div>
         <div class="card"><h2>Быстро добавить</h2><div class="chips">${r.suggest.filter(x => !list.some(c => c.toLowerCase() === x.toLowerCase())).map(x => `<button type="button" class="chip" data-add="${esc(x)}" ${ro ? 'disabled' : ''}>+ ${esc(x)}</button>`).join('') || '<span class="muted small">Всё уже в списке</span>'}</div>
-        <p class="muted small" style="margin-top:12px">Заказы из Kaspi могут приходить сами — подключите магазин на странице <a href="#integrations">«Площадки»</a>.</p></div></div>`;
+        <p class="muted small" style="margin-top:12px">Заказы из Kaspi могут приходить сами — подключите магазин на странице <a href="#integrations">«Площадки»</a>.</p></div>
+        <div class="card"><h2>Город студии</h2><p class="muted small">С него начинается адрес в новом заказе; подсказки улиц и домов 2GIS — по Алматы и Астане.</p>
+          <form id="cityf" class="row" style="margin-top:8px" novalidate><select id="city" aria-label="Город студии" ${ro ? 'disabled' : ''}>${[...new Set([S.tenant.city || 'Алматы', ...(S.tenant.cities || [])])].map(c => `<option ${c === S.tenant.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${ro ? '' : '<button class="btn" type="submit">Сохранить</button>'}</form></div></div>`;
   };
   const add = v => { v = v.trim().replace(/\s+/g, ' '); if (!v) return; if (list.some(c => c.toLowerCase() === v.toLowerCase())) return toast('Такой канал уже есть'); list.push(v.slice(0, 30)); draw(); };
   view().onclick = async e => {
@@ -1021,14 +1130,21 @@ pages.channels = async (_, my) => {
       catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
     }
   };
-  view().onsubmit = e => { if (e.target.id !== 'chf') return; e.preventDefault(); add($('#chn').value); $('#chn')?.focus(); };
+  view().onsubmit = async e => {
+    if (e.target.id === 'cityf') {
+      e.preventDefault(); const b = $('button', e.target); busy(b, true);
+      try { S.tenant.city = (await api('PUT', '/settings/city', { city: $('#city').value })).city; toast('Город студии сохранён', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(b, false); }
+      return;
+    }
+    if (e.target.id !== 'chf') return; e.preventDefault(); add($('#chn').value); $('#chn')?.focus();
+  };
   draw();
 };
 pages.more = async () => {
   const row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`, role = S.user.role;
   const inTabs = tabsFor(role).map(x => x[0]);
   const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[0] === 'log' ? 'Журнал заказов' : x[1]]),
-    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы заказов'], ['integrations', 'Площадки: Kaspi']] : [])];
+    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : [])];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
 };
