@@ -5,7 +5,7 @@ _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # конст
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
-  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
@@ -17,11 +17,11 @@ ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date
 
 
 async def current_user(s, user_id):
-    return await s.one("SELECT id, tenant_id, email, name, role, active FROM users WHERE id = CAST(:i AS uuid)", {"i": user_id})
+    return await s.one("SELECT id, tenant_id, email, name, role, also_florist, active FROM users WHERE id = CAST(:i AS uuid)", {"i": user_id})
 
 
 async def tenant_info(s, tid):
-    return await s.one("SELECT id, name, is_demo, features FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return await s.one("SELECT id, name, is_demo, features, channels FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
 
 
 async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None, status=None, changed=False, florist=False):
@@ -34,7 +34,7 @@ async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None
         p["d"] = date
     if q:
         where.append("(position(lower(CAST(:q AS text)) in lower(o.name)) > 0 OR position(lower(CAST(:q AS text)) in lower(o.addr)) > 0 "
-                     "OR position(lower(CAST(:q AS text)) in lower(o.items)) > 0 OR position(CAST(:q AS text) in o.phone) > 0 "
+                     "OR position(lower(CAST(:q AS text)) in lower(o.items)) > 0 OR position(lower(CAST(:q AS text)) in lower(o.lines::text)) > 0 OR position(CAST(:q AS text) in o.phone) > 0 "
                      "OR position(lower(CAST(:q AS text)) in lower(o.recipient_name)) > 0 OR position(CAST(:q AS text) in o.recipient_phone) > 0 "
                      "OR CAST(o.number AS text) = CAST(:q AS text))")
         p["q"] = q
@@ -99,15 +99,15 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
-         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", "")})
+         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", [])})
     return row["id"]
 
 
@@ -115,7 +115,7 @@ async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
             "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
-            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text"}
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
@@ -130,7 +130,7 @@ async def update_order_fields(s, oid, f, client_id):
 async def set_order(s, oid, **cols):
     sets, p = ["updated_at = now()"], {"i": oid}
     for k, v in cols.items():
-        t = "int" if k in ("sent_rev", "ack_rev") else "text"
+        t = "int" if k in ("sent_rev", "ack_rev") else "boolean" if k == "stock_done" else "text"
         sets.append(f"{k} = CAST(:{k} AS text)::{t}")
         p[k] = v
     await s.run(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid)", p)
@@ -165,18 +165,32 @@ async def update_client(s, cid, note, birthday):
 
 
 # ---------- склад ----------
+STOCK_COLS = "id, name, unit, qty, min_qty, price, (qty <= min_qty) AS low"
+
+
 async def list_stock(s):
-    return await s.fetch("SELECT id, name, unit, qty, min_qty, (qty <= min_qty) AS low FROM stock_items ORDER BY low DESC, name")
+    return await s.fetch(f"SELECT {STOCK_COLS} FROM stock_items ORDER BY low DESC, name")
 
 
-async def add_stock_item(s, tid, name, unit, qty, min_qty):
-    return await s.one("INSERT INTO stock_items (tenant_id, name, unit, qty, min_qty) VALUES (CAST(:t AS uuid), :n, :u, CAST(:q AS text)::int, CAST(:m AS text)::int) "
-                       "RETURNING id, name, unit, qty, min_qty, (qty <= min_qty) AS low", {"t": tid, "n": name, "u": unit, "q": qty, "m": min_qty})
+async def add_stock_item(s, tid, name, unit, qty, min_qty, price=0):
+    return await s.one("INSERT INTO stock_items (tenant_id, name, unit, qty, min_qty, price) VALUES (CAST(:t AS uuid), :n, :u, CAST(:q AS text)::int, CAST(:m AS text)::int, CAST(:p AS text)::int) "
+                       f"RETURNING {STOCK_COLS}", {"t": tid, "n": name, "u": unit, "q": qty, "m": min_qty, "p": price})
+
+
+async def set_stock_price(s, item_id, price):
+    return await s.one(f"UPDATE stock_items SET price = CAST(:p AS text)::int WHERE id = CAST(:i AS uuid) RETURNING {STOCK_COLS}", {"i": item_id, "p": price})
+
+
+async def stock_by_ids(s, ids):
+    """Позиции склада текущей студии по списку id (RLS не пропустит чужие)."""
+    if not ids:
+        return []
+    return await s.fetch("SELECT id, name, unit, qty, price FROM stock_items WHERE id = ANY(CAST(:ids AS text)::uuid[])", {"ids": "{" + ",".join(ids) + "}"})
 
 
 async def stock_change(s, tid, user, item_id, delta, kind, reason):
     row = await s.one("UPDATE stock_items SET qty = qty + CAST(:d AS text)::int WHERE id = CAST(:i AS uuid) AND qty + CAST(:d AS text)::int >= 0 "
-                      "RETURNING id, name, unit, qty, min_qty, (qty <= min_qty) AS low", {"i": item_id, "d": delta})
+                      f"RETURNING {STOCK_COLS}", {"i": item_id, "d": delta})
     if row:
         await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name) "
                     "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an)",
@@ -195,16 +209,27 @@ async def stock_moves(s, limit=80):
 
 # ---------- команда ----------
 async def list_team(s):
-    return await s.fetch("SELECT id, name, email, role, active FROM users ORDER BY array_position(ARRAY['director','manager','florist'], role), name")
+    return await s.fetch("SELECT id, name, email, role, also_florist, active FROM users ORDER BY array_position(ARRAY['director','manager','florist'], role), name")
 
 
-async def add_user(s, tid, email, name, role, pw_hash):
-    return await s.one("INSERT INTO users (tenant_id, email, name, role, pw_hash) VALUES (CAST(:t AS uuid), lower(:e), :n, :r, :h) RETURNING id, name, email, role, active",
-                       {"t": tid, "e": email, "n": name, "r": role, "h": pw_hash})
+async def add_user(s, tid, email, name, role, pw_hash, also_florist=False):
+    return await s.one("INSERT INTO users (tenant_id, email, name, role, pw_hash, also_florist) VALUES (CAST(:t AS uuid), lower(:e), :n, :r, :h, CAST(:f AS text)::boolean) "
+                       "RETURNING id, name, email, role, also_florist, active",
+                       {"t": tid, "e": email, "n": name, "r": role, "h": pw_hash, "f": also_florist})
+
+
+async def set_user_roles(s, uid, role, also_florist):
+    return await s.one("UPDATE users SET role = CAST(:r AS text), also_florist = CAST(:f AS text)::boolean WHERE id = CAST(:i AS uuid) "
+                       "RETURNING id, name, email, role, also_florist, active", {"i": uid, "r": role, "f": also_florist})
+
+
+async def set_channels(s, tid, channels):
+    await s.run("UPDATE tenants SET channels = ARRAY(SELECT jsonb_array_elements_text(CAST(:c AS text)::jsonb)) WHERE id = CAST(:t AS uuid)",
+                {"t": tid, "c": channels})
 
 
 async def set_user_active(s, uid, active):
-    return await s.one("UPDATE users SET active = CAST(:a AS text)::boolean WHERE id = CAST(:i AS uuid) RETURNING id, name, email, role, active", {"i": uid, "a": active})
+    return await s.one("UPDATE users SET active = CAST(:a AS text)::boolean WHERE id = CAST(:i AS uuid) RETURNING id, name, email, role, also_florist, active", {"i": uid, "a": active})
 
 
 # ---------- без tenant-контекста ----------

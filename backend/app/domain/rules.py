@@ -3,6 +3,9 @@ import re
 from datetime import date, datetime
 
 CHANNELS = ["Instagram", "WhatsApp", "Telegram", "Телефон", "Kaspi", "Flowwow", "Магазин"]
+# Каналы, которые студия может добавить к своему списку одним нажатием (сам список студия правит в настройках)
+CHANNEL_SUGGEST = ["Wolt", "Glovo", "2GIS", "Сайт", "TikTok", "Facebook", "Яндекс Еда", "Рекомендация"]
+MAX_CHANNELS = 30
 PAYS = ["Не оплачено", "Предоплата", "Оплачено"]
 PAY_METHODS = ["Kaspi", "Наличные", "Карта", "Перевод"]
 DELIVERY = {"delivery": "Доставка", "pickup": "Самовывоз"}
@@ -15,15 +18,15 @@ LABELS = {
     "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
     "items": "Состав", "pack": "Упаковка", "card": "Открытка", "comment": "Комментарий",
-    "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
+    "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
 }
 TRACKED = list(LABELS)
 # какие изменения важны флористу (остальное — внутренние)
 # изменения только этих полей — «оплата», а не правка заказа: флористу не важны и не делают заказ «изменённым»
 PAYMENT_FIELDS = {"paid", "pay", "pay_method"}
-FLORIST_FIELDS = {"due_date", "due_time", "items", "pack", "card", "comment", "delivery", "recipient_name"}
+FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "pack", "card", "comment", "delivery", "recipient_name"}
 
-MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 300, "comment": 300}
+MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 500, "comment": 300}
 
 
 def normalize_phone(raw: str) -> str | None:
@@ -52,8 +55,11 @@ def parse_time(raw: str) -> str | None:
     return f"{h:02d}:{mi:02d}"
 
 
-def validate_order(data: dict, today: date, require_all: bool = True, allow_past: bool = False) -> tuple[dict, dict]:
-    """Возвращает (чистые поля, ошибки по полям). Ошибки — на русском, для показа пользователю."""
+def validate_order(data: dict, today: date, require_all: bool = True, allow_past: bool = False,
+                   channels: list[str] | None = None) -> tuple[dict, dict]:
+    """Возвращает (чистые поля, ошибки по полям). Ошибки — на русском, для показа пользователю.
+    channels — список каналов студии (по умолчанию CHANNELS). Строки состава (lines) проверяются здесь только
+    по форме; что позиции есть на складе, проверяет обработчик (resolve_lines)."""
     clean: dict = {}
     errors: dict = {}
 
@@ -66,11 +72,20 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
         else:
             clean["delivery"] = data["delivery"]
     pickup = clean.get("delivery") == "pickup"
+    if has("lines"):
+        lines, err = parse_lines(data["lines"])
+        if err:
+            errors["lines"] = err
+        else:
+            clean["lines"] = lines
+    has_lines = bool(clean.get("lines"))
     for k in ("name", "addr", "items"):
         if has(k) or require_all:
             v = str(data.get(k) or "").strip()
             if not v and k == "addr" and pickup:
                 clean[k] = ""  # самовывоз: адрес не нужен
+            elif not v and k == "items" and has_lines:
+                clean[k] = ""  # состав выбран из склада, описание необязательно
             elif not v:
                 errors[k] = {"name": "Укажите имя заказчика", "addr": "Укажите адрес доставки", "items": "Укажите состав букета"}[k]
             elif len(v) > MAXLEN[k]:
@@ -117,7 +132,7 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
         else:
             clean["due_time"] = t
     if has("channel"):
-        if data["channel"] not in CHANNELS:
+        if data["channel"] not in (channels or CHANNELS):
             errors["channel"] = "Неизвестный канал"
         else:
             clean["channel"] = data["channel"]
@@ -177,7 +192,64 @@ def settle_payment(clean: dict, old: dict | None = None) -> dict:
     return {}
 
 
+def parse_lines(raw) -> tuple[list[dict], str | None]:
+    """Строки состава из формы: [{item_id, qty}]. Одна позиция — одна строка (повторы складываются)."""
+    if not isinstance(raw, list):
+        return [], "Неверный состав"
+    if len(raw) > 30:
+        return [], "Не больше 30 позиций"
+    out: dict[str, int] = {}
+    for x in raw:
+        if not isinstance(x, dict):
+            return [], "Неверный состав"
+        iid = str(x.get("item_id") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", iid):
+            return [], "Выберите позицию со склада"
+        try:
+            q = int(x.get("qty"))
+        except (TypeError, ValueError):
+            return [], "Количество — целое число"
+        if not 1 <= q <= 999:
+            return [], "Количество от 1 до 999"
+        out[iid.lower()] = out.get(iid.lower(), 0) + q
+    if any(q > 999 for q in out.values()):
+        return [], "Количество от 1 до 999"
+    return [{"item_id": k, "qty": q} for k, q in out.items()], None
+
+
+def lines_text(lines) -> str:
+    """«Розы красные × 5 шт, Лента × 1 рул» — для журнала изменений, поиска и флориста."""
+    return ", ".join(f"{x.get('name', '?')} × {x.get('qty')} {x.get('unit', '')}".strip() for x in (lines or []))
+
+
+def lines_total(lines) -> int:
+    """Сумма состава по ценам склада, зафиксированным при сохранении заказа (тенге, целое)."""
+    return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (lines or []))
+
+
+def clean_channels(raw) -> tuple[list[str] | None, str | None]:
+    """Список каналов студии: непустые уникальные названия до 30 символов, от 1 до MAX_CHANNELS штук."""
+    if not isinstance(raw, list):
+        return None, "Неверный список каналов"
+    out: list[str] = []
+    for x in raw:
+        v = re.sub(r"\s+", " ", str(x or "")).strip()
+        if not v:
+            continue
+        if len(v) > 30:
+            return None, f"«{v[:30]}…» — слишком длинное название (до 30 символов)"
+        if v.lower() not in [o.lower() for o in out]:
+            out.append(v)
+    if not out:
+        return None, "Оставьте хотя бы один канал"
+    if len(out) > MAX_CHANNELS:
+        return None, f"Не больше {MAX_CHANNELS} каналов"
+    return out, None
+
+
 def _norm(v) -> str:
+    if isinstance(v, list):
+        return lines_text(v)
     return str(v if v is not None else "").strip()
 
 
