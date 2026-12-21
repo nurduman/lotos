@@ -22,7 +22,7 @@ const hasRole = r => (S.user?.roles || [S.user?.role]).includes(r);
 const alsoFlorist = () => S.user?.role !== 'florist' && hasRole('florist');
 const home = () => ({ florist: 'assembly', director: 'fin' }[S.user?.role] || 'board');
 const allowedPages = () => [...new Set([...(PAGES_BY_ROLE[S.user.role] || []), ...(hasRole('florist') ? FLORIST_PAGES : []),
-  ...(isMgr() ? ['roles'] : []), ...(S.user.role === 'director' ? ['channels'] : [])])];
+  ...(isMgr() ? ['roles'] : []), ...(S.user.role === 'director' ? ['channels', 'integrations'] : [])])];
 const chans = () => S.tenant?.channels || S.cfg?.channels || [];
 
 /* ---------- иконки ---------- */
@@ -177,7 +177,7 @@ function setSession(res) {
   store.set('crm_token', res.token);
 }
 function logout(expired = false) {
-  S.token = S.user = S.tenant = null; store.set('crm_token', null); stopPoll();
+  S.token = S.user = S.tenant = null; S.kaspi = undefined; store.set('crm_token', null); stopPoll();
   $('#app').innerHTML = '';
   if (expired) toast('Сессия закончилась. Войдите заново.', 'bad');
   go('login', null, true);
@@ -220,7 +220,7 @@ function renderShell(active) {
   setActive(active);
 }
 function setActive(k) {
-  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly', roles: 'team', channels: 'team' }[k];
+  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly', roles: 'team', channels: 'team', integrations: 'team' }[k];
   $$('[data-nav]').forEach(a => {
     const inBar = !!a.closest('.tabbar'), keys = $$('[data-nav]', a.parentElement).map(x => x.dataset.nav);
     const target = keys.includes(k) ? k : parent && keys.includes(parent) ? parent : inBar ? 'more' : k;
@@ -361,7 +361,7 @@ function bindLines(form, saved = []) {
     box.innerHTML = rows.map((r, i) => {
       const it = item(r.item_id), gone = r.item_id && !it, short = it && r.qty > it.qty;
       return `<div class="line" data-i="${i}"><select data-li="item" aria-label="Позиция склада ${i + 1}"><option value="">Выберите…</option>${gone ? `<option value="${esc(r.item_id)}" selected>${esc(named[r.item_id]?.name || 'Позиция')} — нет на складе</option>` : ''}${stock.map(s => `<option value="${s.id}" ${s.id === r.item_id ? 'selected' : ''}>${esc(s.name)} — осталось ${s.qty} ${esc(s.unit)}${s.price ? ` · ${money(s.price)}` : ''}</option>`).join('')}</select>
-        <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="Кол-во">
+        <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="шт">
         <span class="line-sum">${it?.price && r.qty ? money(it.price * r.qty) : ''}</span><button type="button" class="btn sm ghost" data-li="del" aria-label="Убрать позицию">×</button>
         ${short ? `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>` : ''}</div>`;
     }).join('');
@@ -529,6 +529,7 @@ pages.board = async (_, my) => {
     if (stale(my)) return;
     S.today = data.today; draw(data.orders);
     setCount('board', data.orders.filter(o => o.question === 'open').length);
+    kaspiTick(() => load());
   };
   const draw = orders => {
     const by = s => orders.filter(o => o.status === s);
@@ -547,6 +548,18 @@ pages.board = async (_, my) => {
   S.pollFn = load; startPoll(load, 10000);
   await load();
 };
+
+/* Заказы из Kaspi: пока открыта доска, раз в 2 минуты спрашиваем сервер, нет ли новых. Запрос в фоне — доска не ждёт.
+   Если площадка не подключена, до следующего входа больше не спрашиваем. */
+function kaspiTick(reload, force = false) {
+  if (S.kaspi === false || S.kaspiBusy || (!force && Date.now() - (S.kaspiAt || 0) < 120000)) return Promise.resolve(null);
+  S.kaspiBusy = true; S.kaspiAt = Date.now();
+  return api('POST', '/integrations/kaspi/sync', {}, { retry: false, timeout: 15000 }).then(r => {
+    if (!r.connected) S.kaspi = false;
+    if (r.created?.length) { toast(r.created.length === 1 ? `Новый заказ из Kaspi: №${r.created[0].number}` : `Новых заказов из Kaspi: ${r.created.length}`, 'good'); reload?.(); }
+    return r;
+  }).catch(() => null).finally(() => { S.kaspiBusy = false; });
+}
 
 /* ---------- новый заказ ---------- */
 pages.new = async () => {
@@ -924,8 +937,8 @@ pages.team = async (_, my) => {
       : `<div class="row wrap role-ctl">${u.id === S.user.id ? `<span class="badge ${{ manager: 'b-new', director: 'b-delivery', florist: 'b-ready' }[u.role]}">${ROLE_RU[u.role]}</span>`
         : `<select data-setrole="${u.id}" aria-label="Роль: ${esc(u.name)}">${['florist', 'manager', ...(iAmDir ? ['director'] : [])].map(k => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE_RU[k]}</option>`).join('')}</select>`}
         ${u.role !== 'florist' ? `<label class="chk-inline"><input type="checkbox" data-also="${u.id}" ${u.also_florist ? 'checked' : ''}> ещё и флорист</label>` : ''}</div>`;
-    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>') + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
-      <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
+    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы заказов</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+      <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
       <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select></div>
       <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
     if ($('#tf')) {
@@ -948,6 +961,39 @@ pages.team = async (_, my) => {
   };
   await draw();
 };
+/* Площадки: Kaspi — по токену магазина; Wolt и Flowwow — после доступа от площадки */
+pages.integrations = async (_, my) => {
+  const ro = S.tenant.is_demo;
+  const when = t => t ? fmtWhen(t) : '—';
+  const draw = k => {
+    view().innerHTML = pageHead('Площадки', 'Заказы с площадок попадают на доску сами, с пометкой канала и оплатой') + `<div class="two">
+      <div class="card" id="kaspi"><div class="row between wrap"><h2 style="margin:0">Kaspi Магазин</h2>${k.connected ? (k.enabled ? '<span class="badge b-ready">Подключён</span>' : '<span class="badge b-cancelled">Выключен</span>') : '<span class="badge b-warn">Не подключён</span>'}</div>
+        ${k.connected ? `<dl class="kv" style="margin-top:12px"><dt>Токен</dt><dd>••••${esc(k.token_tail)}</dd><dt>Последняя проверка</dt><dd>${when(k.last_sync)}</dd><dt>Последняя удачная</dt><dd>${when(k.last_ok)}</dd><dt>Загружено заказов</dt><dd>${k.imported}</dd></dl>
+          ${k.last_error ? `<div class="alert warn" style="margin-top:10px"><b>Что-то пошло не так</b>${esc(k.last_error)}</div>` : ''}` : '<p class="muted small" style="margin-top:8px">Новые заказы магазина в Kaspi будут появляться на доске сами: имя и телефон покупателя, адрес, дата доставки, сумма (оплачено через Kaspi). Проверка — раз в 2 минуты, пока открыта доска.</p>'}
+        ${ro ? '<p class="muted small" style="margin-top:10px">В демо-студии подключение закрыто.</p>' : `<form id="kf" novalidate style="margin-top:12px"><div class="fld" data-fld="token"><label for="k-token">${k.connected ? 'Новый токен' : 'Токен API магазина'}</label><input id="k-token" type="password" autocomplete="off" maxlength="200" placeholder="Кабинет Kaspi → Настройки → Токен API"></div>
+          <div class="row wrap"><button class="btn pri" type="submit">${k.connected ? 'Заменить токен' : 'Подключить'}</button>${k.connected ? `<button class="btn" type="button" id="ksync">Проверить сейчас</button><button class="btn" type="button" id="ktog">${k.enabled ? 'Выключить' : 'Включить'}</button><button class="btn danger" type="button" id="kdel">Отключить</button>` : ''}</div></form>`}
+        <p class="muted small" style="margin-top:12px">Токен хранится зашифрованным и не показывается после сохранения. Загрузка — бета: первые дни сверяйте заказы с кабинетом Kaspi.</p></div>
+      <div class="card"><h2>Wolt и Flowwow</h2><p class="muted small" style="margin-top:8px"><b>Wolt</b> даёт доступ к заказам только партнёрам-интеграторам после проверки. <b>Flowwow</b> держит API продавца в закрытом тестировании. Когда площадка выдаст вам доступ, подключим так же, как Kaspi. Пока вносите такие заказы вручную, канал выбирается в новом заказе.</p></div></div>`;
+  };
+  const load = async () => { const k = await api('GET', '/integrations/kaspi'); if (stale(my)) return; draw(k); };
+  view().onsubmit = async e => {
+    if (e.target.id !== 'kf') return; e.preventDefault();
+    const b = $('button[type=submit]', e.target); busy(b, true); fieldErrors(e.target, {});
+    try { await api('PUT', '/integrations/kaspi', { token: $('#k-token').value.trim() }); S.kaspi = undefined; toast('Kaspi подключён', 'good'); await load(); }
+    catch (x) { busy(b, false); if (x.status === 422) fieldErrors(e.target, x.fields); else toast(errMsg(x), 'bad'); }
+  };
+  view().onclick = async e => {
+    const id = e.target.id; if (!['ksync', 'ktog', 'kdel'].includes(id)) return;
+    busy(e.target, true, id === 'ksync' ? 'Проверяем…' : undefined);
+    try {
+      if (id === 'ksync') { S.kaspi = undefined; const r = await kaspiTick(null, true); toast(r?.error ? r.error : r?.recent ? 'Проверяли меньше минуты назад' : r?.created?.length ? `Загружено заказов: ${r.created.length}` : 'Новых заказов нет', r?.error ? 'bad' : 'good'); }
+      if (id === 'ktog') { const k = await api('GET', '/integrations/kaspi'); await api('PUT', '/integrations/kaspi', { enabled: !k.enabled }); }
+      if (id === 'kdel') { await api('DELETE', '/integrations/kaspi'); S.kaspi = false; toast('Kaspi отключён'); }
+    } catch (x) { toast(errMsg(x), 'bad'); }
+    await load();
+  };
+  await load();
+};
 /* Каналы заказа: свой список студии (директор). Старые заказы сохраняют свой канал, даже если его убрали из списка. */
 pages.channels = async (_, my) => {
   const r = await api('GET', '/settings/channels'); if (stale(my)) return;
@@ -960,7 +1006,7 @@ pages.channels = async (_, my) => {
         ${ro ? '' : `<form id="chf" class="row" style="margin-top:12px" novalidate><input id="chn" maxlength="30" placeholder="Новый канал, например Wolt" aria-label="Новый канал"><button class="btn" type="submit">Добавить</button></form>
         <div class="form-actions"><button class="btn pri" id="chsave">Сохранить список</button><button class="btn ghost" id="chdef">Как по умолчанию</button></div>`}</div>
         <div class="card"><h2>Быстро добавить</h2><div class="chips">${r.suggest.filter(x => !list.some(c => c.toLowerCase() === x.toLowerCase())).map(x => `<button type="button" class="chip" data-add="${esc(x)}" ${ro ? 'disabled' : ''}>+ ${esc(x)}</button>`).join('') || '<span class="muted small">Всё уже в списке</span>'}</div>
-        <p class="muted small" style="margin-top:12px">Заказы из Kaspi, Wolt и Flowwow пока вносятся вручную. Автоматическая загрузка заказов из площадок — следующий шаг.</p></div></div>`;
+        <p class="muted small" style="margin-top:12px">Заказы из Kaspi могут приходить сами — подключите магазин на странице <a href="#integrations">«Площадки»</a>.</p></div></div>`;
   };
   const add = v => { v = v.trim().replace(/\s+/g, ' '); if (!v) return; if (list.some(c => c.toLowerCase() === v.toLowerCase())) return toast('Такой канал уже есть'); list.push(v.slice(0, 30)); draw(); };
   view().onclick = async e => {
@@ -982,7 +1028,7 @@ pages.more = async () => {
   const row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`, role = S.user.role;
   const inTabs = tabsFor(role).map(x => x[0]);
   const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[0] === 'log' ? 'Журнал заказов' : x[1]]),
-    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы заказов']] : [])];
+    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы заказов'], ['integrations', 'Площадки: Kaspi']] : [])];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
 };

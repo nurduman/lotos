@@ -9,3 +9,4 @@ alembic>=1.13
 psycopg2-binary>=2.9
 pyjwt>=2.8
 pydantic>=2.6
+cryptography>=44

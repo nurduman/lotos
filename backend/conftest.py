@@ -46,7 +46,9 @@ def fresh_db():
 @pytest.fixture(scope="session")
 def server(fresh_db):
     port = 8765
-    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "server.py"), str(port)], env=PGENV,
+    # заказы Kaspi в тестах берутся из локальной заглушки (tests/test_kaspi.py), а не из настоящего Kaspi
+    env = dict(PGENV, KASPI_API_URL="http://127.0.0.1:8799/shop/api/v2")
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "server.py"), str(port)], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     for _ in range(120):

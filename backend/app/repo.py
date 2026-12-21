@@ -99,15 +99,15 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method, lines) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text)) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
-         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", [])})
+         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id")})
     return row["id"]
 
 
@@ -205,6 +205,47 @@ async def stock_item(s, item_id):
 async def stock_moves(s, limit=80):
     return await s.fetch("SELECT m.id, m.at, m.delta, m.kind, m.reason, m.actor_name, i.name AS item, i.unit "
                          "FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id ORDER BY m.at DESC, m.id DESC LIMIT CAST(:l AS text)::int", {"l": limit})
+
+
+# ---------- площадки ----------
+async def get_integration(s, kind):
+    return await s.one("SELECT kind, token_enc, token_tail, enabled, last_sync, last_ok, last_error, imported FROM integrations WHERE kind = CAST(:k AS text)", {"k": kind})
+
+
+async def save_integration(s, tid, kind, token_enc, tail):
+    await s.run("INSERT INTO integrations (tenant_id, kind, token_enc, token_tail) VALUES (CAST(:t AS uuid), CAST(:k AS text), :e, :tail) "
+                "ON CONFLICT (tenant_id, kind) DO UPDATE SET token_enc = EXCLUDED.token_enc, token_tail = EXCLUDED.token_tail, enabled = true, "
+                "last_error = '', updated_at = now()", {"t": tid, "k": kind, "e": token_enc, "tail": tail})
+
+
+async def set_integration(s, kind, **cols):
+    sets, p = ["updated_at = now()"], {"k": kind}
+    for k, v in cols.items():
+        if k == "imported_add":
+            sets.append("imported = imported + CAST(:ia AS text)::int"); p["ia"] = v
+        elif k in ("last_sync", "last_ok"):
+            sets.append(f"{k} = now()")
+        elif k == "enabled":
+            sets.append("enabled = CAST(:en AS text)::boolean"); p["en"] = v
+        elif k == "last_error":
+            sets.append("last_error = CAST(:le AS text)"); p["le"] = v
+    await s.run(f"UPDATE integrations SET {', '.join(sets)} WHERE kind = CAST(:k AS text)", p)
+
+
+async def claim_sync(s, kind, min_seconds):
+    """Отмечает начало проверки, если прошлая была не раньше min_seconds назад. Под блокировкой строки —
+    два окна менеджеров не загрузят одно и то же одновременно."""
+    return await s.one("UPDATE integrations SET last_sync = now() WHERE kind = CAST(:k AS text) AND enabled "
+                       "AND (last_sync IS NULL OR last_sync < now() - make_interval(secs => CAST(:m AS text)::int)) RETURNING token_enc",
+                       {"k": kind, "m": min_seconds})
+
+
+async def delete_integration(s, kind):
+    await s.run("DELETE FROM integrations WHERE kind = CAST(:k AS text)", {"k": kind})
+
+
+async def order_by_ext(s, source, ext_id):
+    return await s.one("SELECT id FROM orders WHERE ext_source = CAST(:s AS text) AND ext_id = CAST(:x AS text)", {"s": source, "x": ext_id})
 
 
 # ---------- команда ----------
