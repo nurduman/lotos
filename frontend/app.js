@@ -55,8 +55,18 @@ function fmtWhen(ts) {
 }
 const STATUS = { new: 'Принят', assembling: 'Сборка', ready: 'Собран', delivery: 'Доставка', done: 'Выполнен', cancelled: 'Отменён' };
 const statusBadge = s => `<span class="badge b-${s}">${STATUS[s] || s}</span>`;
-const FIELD_RU = { name: 'Клиент', phone: 'Телефон', addr: 'Адрес', due_date: 'Дата', due_time: 'Время', items: 'Состав', pack: 'Упаковка', card: 'Открытка', comment: 'Комментарий', channel: 'Канал', pay: 'Оплата', price: 'Сумма' };
-function changeVal(f, v) { if (v === '' || v == null) return '—'; if (f === 'phone') return fmtPhone(v); if (f === 'due_date') return fmtDay(v); if (f === 'price') return money(v); return v; }
+const DELIVERY_RU = { delivery: 'Доставка', pickup: 'Самовывоз' };
+function changeVal(f, v) { if (v === '' || v == null) return '—'; if (f === 'phone' || f === 'recipient_phone') return fmtPhone(v); if (f === 'due_date') return fmtDay(v); if (f === 'price' || f === 'paid') return money(v); if (f === 'delivery') return DELIVERY_RU[v] || v; return v; }
+/* Оплата: статус выводит сервер из суммы и внесённого; здесь — та же формула для подсказки в форме */
+const payStatus = (price, paid) => (paid <= 0 ? 'Не оплачено' : paid < price ? 'Предоплата' : 'Оплачено');
+const PAY_CLS = { 'Не оплачено': 'b-unpaid', 'Предоплата': 'b-part', 'Оплачено': 'b-paid' };
+function payText(o) {
+  if (o.pay === 'Оплачено') return 'Оплачено';
+  if (o.pay === 'Предоплата') return o.paid ? `Предоплата ${money(o.paid)} из ${money(o.price)}` : 'Предоплата, сумма не указана';
+  return 'Не оплачено';
+}
+const payBadge = o => `<span class="badge ${PAY_CLS[o.pay] || ''}">${esc(payText(o))}</span>`;
+const phoneLink = p => (p ? `<a href="tel:${esc(p)}">${esc(fmtPhone(p))}</a>` : '');
 const diffHtml = changes => `<ul class="diff">${changes.map(c => `<li><b>${esc(c.label)}:</b> <s>${esc(changeVal(c.field, c.was))}</s> → <b>${esc(changeVal(c.field, c.now))}</b></li>`).join('')}</ul>`;
 
 /* ---------- уведомления и окна ---------- */
@@ -69,10 +79,19 @@ function toast(msg, kind = '', ms = 4200) {
   setTimeout(() => t.remove(), Math.min(ms, 3800));
 }
 function modal({ title, body, actions = [], onOpen }) {
-  const root = $('#modal-root');
-  root.innerHTML = `<div class="modal-bg" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal"><h2>${esc(title)}</h2><div id="m-body">${body}</div><div class="row wrap" style="margin-top:16px;justify-content:flex-end" id="m-actions"></div></div></div>`;
-  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
-  const onKey = e => { if (e.key === 'Escape') close(); };
+  const root = $('#modal-root'), back = document.activeElement;
+  root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title"><h2 id="m-title">${esc(title)}</h2><div id="m-body">${body}</div><div class="row wrap m-actions" id="m-actions"></div></div></div>`;
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (back?.isConnected) back.focus({ preventScroll: true }); };
+  const onKey = e => {
+    if (e.key === 'Escape') return close();
+    if (e.key !== 'Tab' || !root.firstChild) return;
+    const els = $$('button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href]', root).filter(x => x.offsetParent !== null);
+    if (!els.length) return;
+    const first = els[0], last = els[els.length - 1];
+    if (!root.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
   document.addEventListener('keydown', onKey);
   $('.modal-bg', root).addEventListener('mousedown', e => { if (e.target.classList.contains('modal-bg')) close(); });
   actions.forEach(a => {
@@ -82,7 +101,7 @@ function modal({ title, body, actions = [], onOpen }) {
     $('#m-actions', root).appendChild(b);
   });
   onOpen?.(root);
-  const f = $('input,select,textarea,button.btn', $('#m-body', root)) || $('button', root); f?.focus();
+  const f = $('input,select,textarea,button.btn', $('#m-body', root)) || $('#m-actions button:last-child', root); f?.focus();
   return close;
 }
 
@@ -153,22 +172,23 @@ const NAV = {
   manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
   florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
   director: [['-', 'Финансы'], ['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['fixed', 'Постоянные расходы', 'repeat'], ['taxes', 'Налоги', 'percent'], ['reports', 'Отчёты', 'report'],
-    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
+    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
 };
 const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
-  director: [['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['board', 'Заказы', 'orders'], ['more', 'Ещё', 'more']] };
+  director: [['fin', 'Обзор', 'chart'], ['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['money', 'Деньги', 'wallet'], ['more', 'Ещё', 'more']] };
 function renderShell(active) {
   const role = S.user.role;
   if ($('#view') && $('.shell')?.dataset.role === role + S.user.id) { setActive(active); return; }
   const link = ([k, l, i]) => k === '-' ? `<div class="nav-h">${l}</div>` : `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
-  $('#app').innerHTML = `<div class="shell" data-role="${role + S.user.id}">
+  $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${role + S.user.id}">
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
       <nav class="nav" aria-label="Разделы">${NAV[role].map(link).join('')}</nav>
       <div class="me"><b>${esc(S.user.name)}</b><span>${ROLE_RU[role]} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
-    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><button id="logout2" aria-label="Выйти">Выйти</button></div>
+    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${ROLE_RU[role]}</span></div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${TABS[role].map(link).join('')}</nav></div></div>`;
-  $('#logout1').onclick = $('#logout2').onclick = () => logout();
+  $('#logout1').onclick = () => logout();
+  $('#skip').onclick = () => $('#main').focus();
   setActive(active);
 }
 function setActive(k) {
@@ -242,31 +262,93 @@ function maskPhone(input) {
   });
 }
 const PACKS = ['Крафт', 'Белая', 'Цветная', 'Коробка', 'Без упаковки'];
-const FIELDS = [
-  { k: 'name', label: 'Клиент', ph: 'Имя клиента', req: 1 },
-  { k: 'phone', label: 'Телефон', ph: '+7 700 000 00 00', req: 1, type: 'tel' },
-  { k: 'addr', label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
-  { k: 'due_date', label: 'Дата', req: 1, type: 'date' },
-  { k: 'due_time', label: 'Время', req: 1, type: 'time' },
-  { k: 'items', label: 'Состав букета', ph: 'Розы красные, 15 шт.', req: 1, full: 1, area: 1 },
-  { k: 'pack', label: 'Упаковка', ph: 'Крафт', list: 'packs' },
-  { k: 'price', label: 'Сумма, ₸', ph: '0', type: 'number' },
-  { k: 'card', label: 'Текст открытки', ph: 'С днём рождения!', full: 1 },
-  { k: 'comment', label: 'Комментарий', ph: 'Домофон, этаж, позвонить заранее', full: 1 },
-  { k: 'pay', label: 'Оплата', select: 'pays' },
-];
+/* Поля карточки заказа. Заказчик — кто заказал и платит; получатель — кому вручить букет (если это другой человек).
+   Подписи нужны и для меток разбора переписки («из чата», «проверьте», «заполните»). */
+const OF = {
+  name: { label: 'Имя заказчика', ph: 'Кто заказывает и платит', req: 1 },
+  phone: { label: 'Телефон заказчика', ph: '+7 700 000 00 00', req: 1, type: 'tel' },
+  channel: { label: 'Откуда заказ', select: () => S.cfg.channels },
+  recipient_name: { label: 'Имя получателя', ph: 'Кому вручить букет' },
+  recipient_phone: { label: 'Телефон получателя', ph: '+7 700 000 00 00', type: 'tel', hint: 'Курьер позвонит получателю, а не заказчику' },
+  due_date: { label: 'Дата', req: 1, type: 'date' },
+  due_time: { label: 'Время', req: 1, type: 'time' },
+  addr: { label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
+  comment: { label: 'Комментарий', ph: 'Домофон, этаж, позвонить заранее', full: 1 },
+  items: { label: 'Состав букета', ph: 'Розы красные, 15 шт.', req: 1, full: 1, area: 1 },
+  pack: { label: 'Упаковка', ph: 'Крафт', list: 'packs' },
+  card: { label: 'Текст открытки', ph: 'С днём рождения!' },
+  price: { label: 'Сумма заказа, ₸', ph: '0', type: 'number' },
+  paid: { label: 'Уже внесено, ₸', ph: '0', type: 'number', hint: 'Предоплата или вся сумма' },
+  pay_method: { label: 'Как оплатили', select: () => ['', ...(S.cfg.pay_methods || [])], none: 'Не указано' },
+};
+const FIELDS = Object.entries(OF).map(([k, f]) => ({ k, ...f }));
 function fieldHtml(f, v = '') {
-  const id = 'f-' + f.k;
+  const id = 'f-' + f.k; v = v ?? '';
   let input;
-  if (f.select) input = `<select id="${id}" data-f="${f.k}">${(S.cfg.pays).map(p => `<option ${p === (v || 'Не оплачено') ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`;
-  else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="2" placeholder="${esc(f.ph || '')}">${esc(v)}</textarea>`;
-  else input = `<input id="${id}" data-f="${f.k}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.list ? `list="${f.list}"` : ''} ${f.type === 'date' ? `min="${S.today}"` : ''} ${f.type === 'number' ? 'min="0" step="500" inputmode="numeric"' : ''} autocomplete="off" ${f.k === 'phone' ? 'inputmode="tel"' : ''}>`;
-  return `<div class="fld" data-fld="${f.k}" style="${f.full ? 'grid-column:1/-1' : ''}"><label for="${id}">${esc(f.label)}${f.req ? ' *' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button></div>' : ''}</div>`;
+  if (f.select) input = `<select id="${id}" data-f="${f.k}">${f.select().map(p => `<option value="${esc(p)}" ${p === v ? 'selected' : ''}>${esc(p || f.none || '—')}</option>`).join('')}</select>`;
+  else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="2" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''}>${esc(v)}</textarea>`;
+  else input = `<input id="${id}" data-f="${f.k}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''} ${f.list ? `list="${f.list}"` : ''} ${f.type === 'date' ? `min="${S.today}"` : ''} ${f.type === 'number' ? 'min="0" step="500" inputmode="numeric"' : ''} ${f.type === 'tel' ? 'inputmode="tel"' : ''} autocomplete="off">`;
+  return `<div class="fld" data-fld="${f.k}" ${f.full ? 'style="grid-column:1/-1"' : ''}><label for="${id}">${esc(f.label)}${f.req ? '<span class="req" aria-hidden="true"> *</span>' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button></div>' : ''}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
 }
 const collect = root => Object.fromEntries($$('[data-f]', root).map(e => [e.dataset.f, e.value.trim()]));
 function bindDays(root) {
   $$('[data-day]', root).forEach(b => b.onclick = () => { const i = $('#f-due_date', root); i.value = addDays(S.today, +b.dataset.day); i.dispatchEvent(new Event('input', { bubbles: true })); });
-  const ph = $('#f-phone', root); if (ph) maskPhone(ph);
+  $$('input[type=tel]', root).forEach(maskPhone);
+}
+const seg = (name, opts, cur, label) => `<div class="seg" role="group" aria-label="${esc(label)}" data-seg="${name}">${opts.map(([val, l]) => `<button type="button" data-val="${val}" aria-pressed="${val === cur}">${l}</button>`).join('')}</div>`;
+/* Карточка заказа по смыслу: кто заказал → кому → когда и как получит → что за букет → деньги */
+function orderFormHtml(v = {}, { edit = false } = {}) {
+  const fh = k => fieldHtml({ k, ...OF[k] }, v[k] ?? '');
+  const other = !!(v.recipient_name || v.recipient_phone), pickup = v.delivery === 'pickup';
+  return `<div id="form" class="oform">
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">1</span>Заказчик<span class="lg-sub">кто заказал и платит</span></legend>
+      <div class="grid2">${fh('name')}${fh('phone')}${edit ? fh('channel') : ''}</div></fieldset>
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">2</span>Получатель<span class="lg-sub">кому вручить букет</span></legend>
+      ${seg('rcp', [['self', 'Сам заказчик'], ['other', 'Другой человек']], other ? 'other' : 'self', 'Кто получает букет')}
+      <div class="grid2 ${other ? '' : 'hide'}" id="rcp-box" style="margin-top:12px">${fh('recipient_name')}${fh('recipient_phone')}</div></fieldset>
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">3</span>Получение</legend>
+      ${seg('delivery', [['delivery', 'Доставка'], ['pickup', 'Самовывоз']], pickup ? 'pickup' : 'delivery', 'Способ получения')}<input type="hidden" data-f="delivery" value="${pickup ? 'pickup' : 'delivery'}">
+      <div class="grid2" style="margin-top:12px">${fh('due_date')}${fh('due_time')}<div id="addr-box" class="${pickup ? 'hide' : ''}" style="grid-column:1/-1">${fh('addr')}</div>${fh('comment')}</div></fieldset>
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">4</span>Букет</legend><div class="grid2">${fh('items')}${fh('pack')}${fh('card')}</div></fieldset>
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">5</span>Оплата</legend><div class="grid2">${fh('price')}${fh('paid')}${fh('pay_method')}
+      <div class="fld"><span class="lbl">Быстро отметить</span><div class="chips" id="pay-quick"><button type="button" class="chip" data-pq="0">Не оплачено</button><button type="button" class="chip" data-pq="full">Оплачено полностью</button></div></div></div>
+      <div class="paysum" id="paysum" aria-live="polite"></div></fieldset>
+    <datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist></div>`;
+}
+function bindOrderForm(root) {
+  const form = $('#form', root);
+  bindDays(root);
+  const pressed = name => $(`[data-seg="${name}"] [aria-pressed="true"]`, form)?.dataset.val;
+  const setSeg = (name, val) => {
+    $$(`[data-seg="${name}"] button`, form).forEach(b => b.setAttribute('aria-pressed', b.dataset.val === val));
+    if (name === 'rcp') $('#rcp-box', form).classList.toggle('hide', val !== 'other');
+    if (name === 'delivery') { $('[data-f=delivery]', form).value = val; $('#addr-box', form).classList.toggle('hide', val === 'pickup'); }
+  };
+  const fire = el => el.dispatchEvent(new Event('input', { bubbles: true }));
+  form.addEventListener('click', e => {
+    const b = e.target.closest('[data-seg] button');
+    if (b) { const name = b.closest('[data-seg]').dataset.seg; setSeg(name, b.dataset.val); if (name === 'rcp' && b.dataset.val === 'other') $('#f-recipient_name', form).focus(); fire($('[data-f=delivery]', form)); }
+    const q = e.target.closest('[data-pq]');
+    if (q) { const paid = $('#f-paid', form); paid.value = q.dataset.pq === 'full' ? $('#f-price', form).value : ''; fire(paid); }
+  });
+  const sum = () => {
+    const price = +$('#f-price', form).value || 0, paid = +$('#f-paid', form).value || 0, box = $('#paysum', form);
+    if (!price && !paid) { box.innerHTML = '<span class="muted">Укажите сумму заказа и сколько клиент уже внёс</span>'; return; }
+    if (paid > price) { box.innerHTML = '<span class="neg"><b>Внесено больше суммы заказа.</b> Проверьте цифры.</span>'; return; }
+    const st = payStatus(price, paid);
+    box.innerHTML = `${payBadge({ pay: st, price, paid })}<span>${st === 'Оплачено' ? 'Долга нет' : `Осталось получить: <b>${money(price - paid)}</b>`}</span>`;
+  };
+  form.addEventListener('input', sum); sum();
+  return { pressed, setSeg };
+}
+/* Значения формы для API: скрытые разделы не отправляем «как есть», а очищаем */
+function collectOrder(root) {
+  const form = $('#form', root); if (!form) return {}; // страницу уже сменили (отложенная проверка дублей)
+  const v = collect(form);
+  if ($('[data-seg="rcp"] [aria-pressed="true"]', root)?.dataset.val !== 'other') { v.recipient_name = ''; v.recipient_phone = ''; }
+  if (v.delivery === 'pickup') v.addr = '';
+  if (v.paid === '') v.paid = '0';
+  return v;
 }
 function dupBanner(root, dups) {
   const box = $('#dup', root);
@@ -276,7 +358,7 @@ function dupBanner(root, dups) {
 function watchDuplicates(root, excludeId) {
   let timer, seq = 0;
   const check = async () => {
-    const v = collect(root); const my = ++seq;
+    const v = collectOrder(root); const my = ++seq;
     if (!v.due_date || !v.due_time || (!v.addr && v.phone.replace(/\D/g, '').length < 11)) return dupBanner(root, []);
     try { const r = await api('POST', '/orders/check-duplicates', { ...v, exclude_id: excludeId }, { retry: false }); if (my === seq) dupBanner(root, r.duplicates); } catch { /* подсказка необязательна */ }
   };
@@ -335,21 +417,23 @@ function orderCard(o, withDay) {
   else if (o.unread) flags.push('<span class="badge b-warn pulse">Флорист не прочитал</span>');
   else if (o.changed && ['new', 'assembling', 'ready'].includes(o.status)) flags.push('<span class="badge b-warn">Изменён</span>');
   if (o.overdue) flags.push('<span class="badge b-alert">Просрочен</span>');
-  if (o.pay && o.pay !== 'Оплачено' && !['done', 'cancelled'].includes(o.status)) flags.push(`<span class="badge b-ch">${esc(o.pay)}</span>`);
+  if (o.delivery === 'pickup') flags.push('<span class="badge b-pickup">Самовывоз</span>');
+  if (o.pay && o.pay !== 'Оплачено' && o.status !== 'cancelled') flags.push(payBadge(o));
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
   return `<a class="oc" href="#order/${o.id}"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
-    <div class="who">${esc(o.name)}</div><div class="what">${esc(o.items)}</div><div class="flags">${flags.join('')}</div></a>`;
+    <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(o.items)}</div><div class="flags">${flags.join('')}</div></a>`;
 }
 pages.board = async (_, my) => {
   const f = S.board;
   view().innerHTML = `<div id="head"></div>
     <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
-      <input class="search" type="search" id="q" placeholder="Поиск: имя, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
+      <input class="search" type="search" id="q" placeholder="Поиск: заказчик, получатель, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
       <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${S.cfg.channels.map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label></div>
     <div id="list">${skeleton(3)}</div>`;
   const load = async () => {
-    const qs = new URLSearchParams({ date: f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
+    // поиск ищет по всем датам: клиент звонит про заказ, а менеджер не помнит, на какой он день
+    const qs = new URLSearchParams({ date: f.q ? 'all' : f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
     const data = await api('GET', '/orders?' + qs);
     if (stale(my)) return;
     S.today = data.today; draw(data.orders);
@@ -357,10 +441,10 @@ pages.board = async (_, my) => {
   const draw = orders => {
     const by = s => orders.filter(o => o.status === s);
     const active = orders.filter(o => !['done', 'cancelled'].includes(o.status));
-    $('#head').innerHTML = pageHead('Заказы', `${f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
+    $('#head').innerHTML = pageHead('Заказы', `${f.q ? 'Поиск по всем датам' : f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
     if (!orders.length) { $('#list').innerHTML = `<div class="card empty"><b>${f.q || f.channel || f.changed ? 'Ничего не найдено' : 'Заказов пока нет'}</b>${f.q || f.channel || f.changed ? 'Измените поиск или фильтры.' : 'Создайте первый заказ из сообщения клиента.'}<div style="margin-top:14px"><a class="btn pri" href="#new">Создать заказ</a></div></div>`; return; }
     const cancelled = by('cancelled');
-    $('#list').innerHTML = `<div class="cols">${COLS.map(s => `<section class="col" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
+    $('#list').innerHTML = `<div class="cols">${COLS.map(s => `<section class="col" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.q || f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
       ${cancelled.length ? `<details style="margin-top:14px"><summary class="muted">Отменённые (${cancelled.length})</summary><div style="margin-top:10px;max-width:340px">${cancelled.map(o => orderCard(o, true)).join('')}</div></details>` : ''}`;
   };
   $('#dates').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; f.date = b.dataset.d; $$('#dates .chip').forEach(x => x.classList.toggle('on', x === b)); $('#list').innerHTML = skeleton(3); load().catch(e => showErr(e)); };
@@ -376,33 +460,33 @@ pages.board = async (_, my) => {
 pages.new = async () => {
   const pre = S.prefill || {}; S.prefill = null;
   const st = { channel: pre.channel || 'Instagram', tags: {}, missing: [], parsed: false, formId: newId(), parseId: null };
-  view().innerHTML = pageHead('Новый заказ', 'Вставьте сообщение клиента, система заполнит карточку, вам останется проверить') + `
-    <div class="two"><div class="card" id="left"><h2>1. Сообщение клиента</h2>
-      <div class="chips" id="chs" style="margin-bottom:12px">${S.cfg.channels.slice(0, 4).map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${c}">${c}</button>`).join('')}</div>
-      <div class="fld"><label for="client">Имя в чате (необязательно)</label><input id="client" type="text" placeholder="Например, Асель М." autocomplete="off"></div>
-      <div class="fld"><label for="msg">Текст переписки</label><textarea id="msg" rows="8" maxlength="3000" placeholder="Вставьте сообщение клиента"></textarea></div>
+  view().innerHTML = pageHead('Новый заказ', 'Вставьте переписку — карточка заполнится сама. Проверьте отмеченные поля и сохраните.') + `
+    <div class="two new-order"><div class="card" id="left"><h2>Переписка с клиентом</h2>
+      <div class="fld"><span class="lbl" id="ch-l">Откуда заказ</span><div class="chips" id="chs" role="group" aria-labelledby="ch-l">${S.cfg.channels.map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${esc(c)}" aria-pressed="${st.channel === c}">${esc(c)}</button>`).join('')}</div></div>
+      <div class="fld"><label for="client">Имя в чате <span class="muted">(необязательно)</span></label><input id="client" type="text" placeholder="Например, Асель М." autocomplete="off"></div>
+      <div class="fld"><label for="msg">Текст переписки</label><textarea id="msg" rows="7" maxlength="3000" placeholder="Вставьте сообщение клиента"></textarea></div>
       <div class="row wrap"><button class="btn pri" id="parse" type="button">Разобрать сообщение</button><button class="btn ghost" id="sample" type="button">Вставить пример</button></div>
-      <p class="small muted" style="margin-top:10px">Зелёным помечено то, что взято из переписки. Жёлтое проверьте. Красное заполните.</p></div>
-    <div class="card" id="right"><h2>2. Карточка заказа</h2><div id="dup"></div>
-      <div class="grid2" id="form">${FIELDS.map(f => fieldHtml(f, pre[f.k] ?? '')).join('')}</div><datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist>
-      <div class="row wrap" style="margin-top:6px"><button class="btn pri grow" id="save-send" type="button">Сохранить и отправить флористу</button><button class="btn" id="save" type="button">Сохранить без отправки</button></div></div></div>`;
+      <ul class="legend"><li><span class="tag chat">из чата</span>взято из переписки</li><li><span class="tag check">проверьте</span>угадано — сверьте</li><li><span class="tag miss">заполните</span>в переписке нет</li></ul></div>
+    <div class="card" id="right"><h2>Карточка заказа</h2><div id="dup"></div>${orderFormHtml(pre)}
+      <div class="form-actions"><button class="btn pri grow" id="save-send" type="button">Сохранить и отправить флористу</button><button class="btn" id="save" type="button">Сохранить без отправки</button></div></div></div>`;
   const root = view(), form = $('#form');
-  bindDays(root);
+  const of = bindOrderForm(root);
   const checkDup = watchDuplicates(root);
   const started = watchStart(root, form, 'new', st.formId);
   if (pre.items || pre.name) started('repeat');
   const paint = () => {
     for (const f of FIELDS) {
-      const w = $(`[data-fld="${f.k}"]`, form), tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form).value.trim();
+      const w = $(`[data-fld="${f.k}"]`, form); if (!w) continue;
+      const tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form).value.trim();
       w.classList.remove('s-chat', 's-check'); tag.className = 'tag'; tag.textContent = '';
       if (st.tags[f.k] === 'chat' && val) { w.classList.add('s-chat'); tag.classList.add('chat'); tag.textContent = 'из чата'; }
       else if (st.tags[f.k] === 'check' && val) { w.classList.add('s-check'); tag.classList.add('check'); tag.textContent = 'проверьте'; }
       else if (st.parsed && st.missing.includes(f.k) && !val) { tag.classList.add('miss'); tag.textContent = 'заполните'; }
     }
   };
+  const w_clear = k => { const w = $(`[data-fld="${k}"]`, form); if (!w) return; w.classList.remove('err'); $('.errtxt', w)?.remove(); };
   form.addEventListener('input', e => { const k = e.target.dataset.f; if (k) { delete st.tags[k]; st.missing = st.missing.filter(x => x !== k); w_clear(k); paint(); } });
-  const w_clear = k => { const w = $(`[data-fld="${k}"]`, form); w.classList.remove('err'); $('.errtxt', w)?.remove(); };
-  $('#chs').onclick = e => { const b = e.target.closest('[data-ch]'); if (!b) return; st.channel = b.dataset.ch; $$('#chs .chip').forEach(x => x.classList.toggle('on', x === b)); };
+  $('#chs').onclick = e => { const b = e.target.closest('[data-ch]'); if (!b) return; st.channel = b.dataset.ch; $$('#chs .chip').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); };
   const parse = async () => {
     const message = $('#msg').value.trim();
     if (!message) { $('#msg').focus(); return toast('Вставьте сообщение клиента', 'bad'); }
@@ -410,17 +494,21 @@ pages.new = async () => {
     try {
       const r = await api('POST', '/orders/parse', { message, client: $('#client').value.trim() });
       st.tags = r.tags; st.missing = r.missing; st.parsed = true; st.parseId = r.parse_id || null;
-      for (const [k, v] of Object.entries(r.fields)) { const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); } }
+      for (const [k, v] of Object.entries(r.fields)) {
+        if (k === 'delivery') { of.setSeg('delivery', v); continue; }
+        const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); }
+      }
       paint(); checkDup();
-      if (r.known_client) toast(`Знакомый клиент: ${r.known_client.name}. История заказов в разделе «Клиенты».`, 'good');
-      else if (!r.missing.length) toast('Всё нашли. Проверьте жёлтые поля.', 'good'); else toast(`Заполните вручную: ${r.missing.map(k => FIELD_RU[k].toLowerCase()).join(', ')}`);
+      if (window.innerWidth <= 900) $('#right').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (r.known_client) toast(`Знакомый заказчик: ${r.known_client.name}. История — в разделе «Клиенты».`, 'good');
+      else if (!r.missing.length) toast('Всё нашли. Проверьте жёлтые поля.', 'good'); else toast(`Заполните вручную: ${r.missing.map(k => (OF[k]?.label || k).toLowerCase()).join(', ')}`);
     } catch (e) { toast(errMsg(e), 'bad'); } finally { busy(btn, false); }
   };
   $('#parse').onclick = parse;
   $('#sample').onclick = () => { $('#client').value = 'Алия К.'; $('#msg').value = 'Здравствуйте! Хочу 15 красных роз на завтра к 18:00, привезти на ул. Абая 10, кв. 5. Упаковку лучше крафт. Открытку напишите: «С днём рождения, мама!»'; parse(); };
   const submit = async (send, confirm = false) => {
     const btn = $(send ? '#save-send' : '#save'); $('#save').disabled = $('#save-send').disabled = true; busy(btn, true, 'Сохраняем…');
-    const body = { ...collect(form), channel: st.channel, send, form_id: st.formId };
+    const body = { ...collectOrder(root), channel: st.channel, send, form_id: st.formId };
     if (st.parseId) body.parse_id = st.parseId;
     if (body.price === '') delete body.price;
     if (confirm) body.confirm_duplicate = true;
@@ -432,7 +520,7 @@ pages.new = async () => {
       busy(btn, false); $('#save').disabled = $('#save-send').disabled = false;
       if (e.code === 'duplicate') {
         const d = e.data.duplicates;
-        modal({ title: 'Похожий заказ уже есть', body: `<p>${d.map(x => `№${x.number} · ${esc(x.name)} · ${x.due_time} · ${esc(x.addr)}`).join('<br>')}</p><p class="muted small" style="margin-top:8px">Тот же адрес или телефон в это время. Возможно, клиент пишет повторно.</p>`,
+        modal({ title: 'Похожий заказ уже есть', body: `<p>${d.map(x => `№${x.number} · ${esc(x.name)} · ${x.due_time}${x.addr ? ' · ' + esc(x.addr) : ''}`).join('<br>')}</p><p class="muted small" style="margin-top:8px">Тот же адрес или телефон в это время. Возможно, клиент пишет повторно.</p>`,
           actions: [{ label: 'Открыть существующий', onClick: () => go('order', d[0].id) }, { label: 'Это другой заказ, создать', cls: 'pri', onClick: () => submit(send, true) }] });
       } else if (e.status === 422) { fieldErrors(root, e.fields); toast('Проверьте выделенные поля', 'bad'); }
       else toast(errMsg(e), 'bad');
@@ -445,8 +533,8 @@ pages.new = async () => {
 
 /* ---------- карточка заказа (менеджер) ---------- */
 function timeline(events) {
-  const ICON = { created: 'Создан', edit: 'Изменён', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус' };
-  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${e.kind === 'edit' && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
+  const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус' };
+  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
 }
 pages.order = async (id, my) => {
   let d = null, editing = false;
@@ -470,12 +558,18 @@ pages.order = async (id, my) => {
     if (o.status === 'cancelled') acts.push(['restore', 'Вернуть в работу', 'pri']);
     if (!closed) acts.push(['edit', 'Изменить', ''], ['cancel', 'Отменить заказ', 'danger']);
     const kv = (k, v) => `<dt>${k}</dt><dd>${v || '<span class="muted">—</span>'}</dd>`;
+    const grp = (title, rows) => `<h3 class="kv-h">${title}</h3><dl class="kv">${rows}</dl>`;
+    const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
-      ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${alerts}<div class="two"><div class="card" id="details"><h2>Детали</h2><dl class="kv">
-        ${kv('Клиент', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история</a>` : ''}`)}${kv('Телефон', `<a href="tel:${esc(o.phone)}">${esc(fmtPhone(o.phone))}</a>`)}${kv('Адрес', esc(o.addr))}
-        ${kv('Дата и время', `${fmtDay(o.due_date)}, ${o.due_time}`)}${kv('Состав', esc(o.items))}${kv('Упаковка', esc(o.pack))}${kv('Открытка', esc(o.card))}${kv('Комментарий', esc(o.comment))}
-        ${kv('Оплата', `${esc(o.pay)} · ${money(o.price)}`)}</dl></div>
+      ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
+      ${alerts}<div class="two"><div class="stack"><div class="card" id="details"><h2>Детали</h2>
+        ${grp('Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)))}
+        ${grp('Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', phoneLink(o.recipient_phone)) : kv('Кто', 'Сам заказчик'))}
+        ${grp(DELIVERY_RU[o.delivery] || 'Получение', kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time}`) + (o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', esc(o.addr))) + kv('Комментарий', esc(o.comment)))}
+        ${grp('Букет', kv('Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', esc(o.card)))}</div>
+        <div class="card" id="payment"><div class="row between wrap"><h2 style="margin:0">Оплата</h2>${payBadge(o)}</div>
+          <dl class="kv" style="margin-top:12px">${kv('Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}</dl>
+          ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div></div>
         <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
     view().onclick = e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
@@ -483,24 +577,39 @@ pages.order = async (id, my) => {
       if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
       else if (a === 'delivery' || a === 'done' || a === 'restore') call('/status', { status: a === 'restore' ? 'new' : a }, { delivery: 'Заказ передан в доставку', done: 'Заказ выполнен', restore: 'Заказ возвращён в работу' }[a], b);
       else if (a === 'edit') startEdit();
+      else if (a === 'pay') payModal();
       else if (a === 'cancel') modal({ title: 'Отменить заказ?', body: `<div class="fld"><label for="rs">Причина (необязательно)</label><input id="rs" type="text" maxlength="200" placeholder="Клиент передумал"></div>`,
         actions: [{ label: 'Не отменять' }, { label: 'Отменить заказ', cls: 'coral', onClick: async close => { await call('/status', { status: 'cancelled', reason: $('#rs').value.trim() }, 'Заказ отменён'); } }] });
     };
   };
+  /* Оплата: «получили сейчас» прибавляется к уже внесённому — так проще, чем пересчитывать итог в уме */
+  const payModal = () => {
+    const o = d.order, left = Math.max(0, o.price - o.paid);
+    formModal({ title: `Оплата заказа №${o.number}`, submit: 'Сохранить', okMsg: 'Оплата отмечена',
+      body: `<p style="margin-bottom:12px">Сумма заказа <b>${money(o.price)}</b>, уже внесено <b>${money(o.paid)}</b>.</p><div class="grid2">${fld('amount', 'Получили сейчас, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" step="500" inputmode="numeric" value="${left || ''}">`)}${fld('pay_method', 'Как оплатили', `<select id="x-pay_method" data-k="pay_method">${optList(S.cfg.pay_methods, o.pay_method || 'Kaspi')}</select>`)}</div>`,
+      onOk: async v => {
+        const amt = parseInt(v.amount, 10);
+        if (!(amt > 0)) throw new ApiErr(422, { message: 'Введите сумму больше нуля', fields: { amount: 'Введите сумму больше нуля' } });
+        try { await api('PATCH', '/orders/' + id, { paid: o.paid + amt, pay_method: v.pay_method, base_rev: o.rev }); }
+        catch (e) { if (e.fields?.paid) throw new ApiErr(422, { message: e.fields.paid, fields: { amount: `${e.fields.paid}: осталось ${money(left)}` } }); throw e; }
+        await load();
+      } });
+  };
   const startEdit = () => {
     editing = true; const o = d.order, notifyable = ['assembling', 'ready'].includes(o.status) && o.sent_rev > 0;
-    const vals = { ...o, phone: fmtPhone(o.phone) };
-    $('#details').innerHTML = `<h2>Изменить заказ</h2><div class="grid2" id="form">${FIELDS.map(f => fieldHtml(f, vals[f.k] ?? '')).join('')}${fieldHtml({ k: 'channel', label: 'Канал', select: 'channels' }, '').replace(/<select[\s\S]*<\/select>/, `<select id="f-channel" data-f="channel">${S.cfg.channels.map(c => `<option ${c === o.channel ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`)}</div><datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist>
+    const vals = { ...o, phone: fmtPhone(o.phone), recipient_phone: fmtPhone(o.recipient_phone) };
+    $('#payment')?.classList.add('hide');
+    $('#details').innerHTML = `<h2>Изменить заказ</h2>${orderFormHtml(vals, { edit: true })}
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
       <div id="stale"></div>
-      <div class="row wrap" style="margin-top:10px"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
-    bindDays($('#details'));
+      <div class="form-actions"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
+    const of = bindOrderForm($('#details'));
     const formId = newId(); watchStart($('#details'), $('#form'), 'edit', formId);
     /* Отправляем только изменённые поля и версию, с которой начали (base_rev): чужие правки не затираются */
-    let baseRev = o.rev, baseline = collect($('#form'));
+    let baseRev = o.rev, baseline = collectOrder($('#details'));
     $('#cancel').onclick = () => { editing = false; draw(); };
     $('#save').onclick = async () => {
-      const now = collect($('#form')), changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== baseline[k]));
+      const now = collectOrder($('#details')), changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== baseline[k]));
       if (changed.price === '') delete changed.price;
       if (!Object.keys(changed).length) { editing = false; toast('Изменений нет'); draw(); return; }
       const btn = $('#save'); busy(btn, true, 'Сохраняем…'); S.busy = true;
@@ -512,8 +621,10 @@ pages.order = async (id, my) => {
         busy(btn, false);
         if (e.status === 409 && e.code === 'stale') {
           // Заказ изменил другой сотрудник: поля, которые вы не трогали, берём свежие; ваши спорные значения оставляем
-          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone) };
+          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone), recipient_phone: fmtPhone(e.data.order.recipient_phone) };
           $$('[data-f]', $('#form')).forEach(el => { const k = el.dataset.f; if (now[k] === baseline[k] && k in fresh) el.value = fresh[k] ?? ''; });
+          of.setSeg('delivery', $('[data-f=delivery]', $('#form')).value);
+          of.setSeg('rcp', $('#f-recipient_name').value || $('#f-recipient_phone').value ? 'other' : 'self');
           d.order = e.data.order; baseRev = e.data.order.rev;
           baseline = Object.fromEntries(Object.keys(now).map(k => [k, String(fresh[k] ?? '')]));
           $('#stale').innerHTML = `<div class="alert warn" role="alert" style="margin-top:10px"><b>Пока вы редактировали, заказ изменили</b>${diffHtml(e.data.theirs)}<div class="small" style="margin-top:4px">${esc([...new Set(e.data.theirs.map(c => c.actor))].join(', '))}. Проверьте выделенные поля: оставьте своё значение или исправьте и сохраните ещё раз.</div></div>`;
@@ -539,7 +650,7 @@ pages.assembly = async (_, my) => {
     const list = tab === 'todo' ? todo : done;
     $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
       <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(o.items)}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
-      <div class="flags" style="margin-top:8px">${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
+      <div class="flags" style="margin-top:8px">${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
       : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
   };
   $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
@@ -566,9 +677,10 @@ pages.work = async (id, my) => {
     const kv = (k, v, big) => v ? `<div style="margin-bottom:14px"><div class="muted small">${k}</div><div style="${big ? 'font-size:22px;font-weight:700' : 'font-size:17px'};white-space:pre-wrap">${esc(v)}</div></div>` : '';
     const all = ticks.every(Boolean);
     view().innerHTML = `<div class="fl"><p class="small" style="margin-bottom:8px"><a href="#assembly">← К сборке</a></p>
-      <div class="row between" style="align-items:flex-end"><div><div class="big-time">${o.due_time}</div><div class="muted">${fmtDay(o.due_date)} · заказ №${o.number} · для ${esc(o.name)}</div></div>${statusBadge(o.status)}</div>
+      <div class="row between" style="align-items:flex-end"><div><div class="big-time">${o.due_time}</div><div class="muted">${fmtDay(o.due_date)} · заказ №${o.number}</div></div>${statusBadge(o.status)}</div>
+      <div class="flags" style="margin-top:10px"><span class="badge ${o.delivery === 'pickup' ? 'b-pickup' : 'b-delivery'}">${o.delivery === 'pickup' ? 'Самовывоз: заберут в студии' : 'Доставка курьером'}</span></div>
       ${unread ? `<div class="alert warn" style="margin-top:14px"><b>Заказ изменили. Прочитайте, что поменялось:</b>${diffHtml(d.unread_changes.flatMap(e => e.changes))}<button class="btn pri big" id="ack" style="margin-top:12px">Прочитал(а)</button></div>` : ''}
-      <div class="card" style="margin:14px 0">${kv('Состав', o.items, true)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
+      <div class="card" style="margin:14px 0">${kv('Состав', o.items, true)}${kv('Кому букет', o.recipient_name || o.name)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
         ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}</div>
       ${ready ? `<div class="alert good"><b>Букет собран</b>Менеджер передаст его в доставку.</div><a class="btn big" href="#assembly">К списку</a>`
         : `<h2 style="margin:18px 0 10px">Проверка перед отправкой</h2>${CHECKS.map((c, i) => `<label class="chk ${ticks[i] ? 'on' : ''} ${unread ? 'off' : ''}"><input type="checkbox" data-i="${i}" ${ticks[i] ? 'checked' : ''} ${unread ? 'disabled' : ''}><span>${c}</span></label>`).join('')}
@@ -602,13 +714,13 @@ pages.clients = async (_, my) => {
 pages.client = async (id, my) => {
   const r = await api('GET', '/clients/' + id); if (stale(my)) return;
   const c = r.client;
-  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), addr: o.addr, items: o.items, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
+  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery, addr: o.addr, items: o.items, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
   view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), esc(fmtPhone(c.phone)), `<button class="btn pri" id="again">Новый заказ</button>`)}
     <div class="two"><div class="card"><h2>История заказов (${r.orders.length})</h2>${r.orders.length ? r.orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(o.items)}${o.pack ? ' · ' + esc(o.pack) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>'}</div>
       <div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" maxlength="500" placeholder="Любит пионы, не любит гипсофилу…">${esc(c.note)}</textarea></div>
         <div class="fld"><label for="bd">День рождения</label><input id="bd" type="date" value="${esc(c.birthday || '')}"></div><button class="btn pri" id="saveC">Сохранить</button></div></div>`;
   view().onclick = e => { const b = e.target.closest('[data-rep]'); if (b) repeat(r.orders.find(o => o.id === b.dataset.rep)); };
-  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), addr: o.addr, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
+  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), delivery: o.delivery, addr: o.addr, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
   $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value, birthday: $('#bd').value || null }); toast('Сохранено', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
 };
 
@@ -644,7 +756,7 @@ pages.stock = async (_, my) => {
 /* ---------- журнал, команда, «ещё» ---------- */
 pages.log = async (_, my) => {
   const r = await api('GET', '/events'); if (stale(my)) return;
-  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.text || e.kind)}</div>${e.kind === 'edit' ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
 };
 pages.team = async (_, my) => {
   const draw = async () => {
@@ -659,7 +771,7 @@ pages.team = async (_, my) => {
 };
 pages.more = async () => {
   const m = isMgr(), row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`;
-  const links = S.user.role === 'director' ? [['fixed', 'Постоянные расходы'], ['taxes', 'Налоги'], ['reports', 'Отчёты'], ['new', 'Новый заказ'], ['clients', 'Клиенты'], ['stock', 'Склад'], ['log', 'Журнал заказов'], ['team', 'Команда']]
+  const links = S.user.role === 'director' ? [['payroll', 'Зарплата'], ['fixed', 'Постоянные расходы'], ['taxes', 'Налоги'], ['reports', 'Отчёты'], ['clients', 'Клиенты'], ['stock', 'Склад'], ['log', 'Журнал заказов'], ['team', 'Команда']]
     : m ? [['log', 'Журнал заказов'], ['team', 'Команда']] : [];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${ROLE_RU[S.user.role].toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
@@ -720,11 +832,11 @@ pages.fin = async (_, my) => {
     if (d.payroll.staff && d.payroll.accrued < d.payroll.staff) todo.push(`<a class="list-row" href="#payroll" style="color:inherit"><div><b>Зарплата не начислена</b><div class="muted small">Начислено ${d.payroll.accrued} из ${d.payroll.staff} сотрудников</div></div><span>›</span></a>`);
     if (d.payroll.to_pay) todo.push(`<a class="list-row" href="#payroll" style="color:inherit"><div><b>Зарплата к выплате: ${money(d.payroll.to_pay)}</b><div class="muted small">Начислена, но ещё не выплачена</div></div><span>›</span></a>`);
     if (d.tax.estimate > d.tax.paid) todo.push(`<a class="list-row" href="#taxes" style="color:inherit"><div><b>Налог за ${esc(d.tax.label.toLowerCase())}: ~${money(d.tax.estimate - d.tax.paid)}</b><div class="muted small">Оценка по текущим данным, начислено ${money(d.tax.estimate)}, уплачено ${money(d.tax.paid)}</div></div><span>›</span></a>`);
-    if (d.unpaid.length) todo.push(`<a class="list-row" href="#unpaid" data-jump="unpaid" style="color:inherit"><div><b>Клиенты не оплатили: ${d.unpaid.length} зак.</b><div class="muted small">на ${money(d.unpaid.reduce((a, o) => a + o.price, 0))}</div></div><span>›</span></a>`);
+    if (d.unpaid.length) todo.push(`<a class="list-row" href="#unpaid" data-jump="unpaid" style="color:inherit"><div><b>Заказчики должны: ${d.unpaid.length} зак.</b><div class="muted small">осталось получить ${money(d.unpaid.reduce((a, o) => a + o.due, 0))}</div></div><span>›</span></a>`);
     const line = (l, v, cls = '', b = false) => `<div class="pl ${cls}"><span>${l}</span>${b ? `<b>${signMoney(v)}</b>` : `<span>${signMoney(v)}</span>`}</div>`;
     view().innerHTML = pageHead('Финансы', 'Выручка считается по выполненным заказам, расходы — по операциям', monthNav(d.label, n => { S.fin.month = addMonth(curMonth(), n); view().innerHTML = skeleton(3); load().catch(e => showError(e, route)); }) + '<a class="btn pri" href="#money">+ Операция</a>') + `
       <div class="kpis">${kpi('Выручка', money(p.revenue), `${p.orders} зак. · ср. чек ${money(p.avg_check)}<br>${delta(p.revenue, pv.revenue)}`)}${kpi('Расходы', money(p.expenses), delta(p.expenses, pv.expenses, false))}
-        ${kpi('Чистая прибыль', signMoney(p.profit), `маржа ${p.margin}%<br>${delta(p.profit, pv.profit)}`, p.profit < 0 ? 'bad' : 'good')}${kpi('Ожидается', money(d.pipeline.amount), `${d.pipeline.orders} зак. ещё в работе в этом месяце`)}</div>
+        ${kpi('Чистая прибыль', signMoney(p.profit), `маржа ${p.margin}%<br>${delta(p.profit, pv.profit)}`, p.profit < 0 ? 'bad' : p.profit > 0 ? 'good' : '')}${kpi('Ожидается', money(d.pipeline.amount), `${d.pipeline.orders} зак. ещё в работе в этом месяце`)}</div>
       ${todo.length ? `<div class="card" style="padding:4px 18px;margin-bottom:18px"><h2 style="margin:14px 0 4px">Требует внимания</h2>${todo.join('')}</div>` : ''}
       <div class="card" style="margin-bottom:18px"><div class="row between"><h2>Выручка по дням</h2><span class="muted small">наведите на столбик</span></div>${vbars(d.days.map(x => ({ label: fmtDay(x.day), short: +x.day.slice(8) % 5 === 0 || x.day.slice(8) === '01' ? +x.day.slice(8) : '', value: x.revenue, tip: `${fmtDay(x.day)}: ${money(x.revenue)} · ${x.orders} зак.`, muted: x.day > S.today })))}</div>
       <div class="two"><div class="card"><h2>Отчёт о прибыли</h2>
@@ -733,7 +845,7 @@ pages.fin = async (_, my) => {
           ${p.owner_in || p.owner_out ? `<p class="muted small" style="margin-top:10px">Не входит в прибыль: вложения владельца ${money(p.owner_in)}, изъятия ${money(p.owner_out)}</p>` : ''}</div>
         <div class="card"><h2>Расходы по статьям</h2>${hbars(p.by_category.map(c => ({ label: c.category, value: c.amount })), p.expenses)}</div></div>
       <div class="two" style="margin-top:18px"><div class="card"><h2>Выручка по каналам</h2>${hbars(d.channels.map(c => ({ label: `${c.channel} · ${c.orders} зак.`, value: c.revenue })), p.revenue)}</div>
-        <div class="card" id="unpaid"><h2>Неоплаченные заказы</h2>${d.unpaid.length ? d.unpaid.map(o => `<a class="list-row" href="#order/${o.id}" style="color:inherit"><div class="grow"><b>№${o.number} · ${esc(o.name)}</b><div class="muted small">${fmtDay(o.due_date)} · ${esc(o.pay)} · ${STATUS[o.status]}</div></div><b>${money(o.price)}</b></a>`).join('') : '<p class="muted">Все выполненные заказы оплачены</p>'}</div></div>`;
+        <div class="card" id="unpaid"><h2>Неоплаченные заказы</h2>${d.unpaid.length ? d.unpaid.map(o => `<a class="list-row" href="#order/${o.id}" style="color:inherit"><div class="grow"><b>№${o.number} · ${esc(o.name)}</b><div class="muted small">${fmtDay(o.due_date)} · ${esc(payText(o))} · ${STATUS[o.status]}</div></div><div style="text-align:right"><b>${money(o.due)}</b><div class="muted small">из ${money(o.price)}</div></div></a>`).join('') : '<p class="muted">Все выполненные заказы оплачены</p>'}</div></div>`;
     $('[data-jump]')?.addEventListener('click', e => { e.preventDefault(); $('#unpaid').scrollIntoView({ behavior: 'smooth' }); });
   };
   await load();
@@ -797,11 +909,11 @@ pages.payroll = async (_, my) => {
     view().innerHTML = pageHead('Зарплата', `Выручка за месяц: ${money(d.revenue)}. Налоги по ставкам из раздела «Налоги»`, monthNav(d.label, n => { S.fin.month = addMonth(curMonth(), n); load().catch(e => showError(e, route)); })) + `
       <div class="kpis">${kpi('Начислено (gross)', money(d.totals.gross))}${kpi('На руки', money(d.totals.net))}${kpi('Налоги и взносы', money(d.totals.withheld + d.totals.employer), `удержано ${money(d.totals.withheld)} · работодатель ${money(d.totals.employer)}`)}${kpi('Стоимость для студии', money(d.totals.cost))}</div>
       <div class="card" style="margin-bottom:18px"><div class="row between wrap" style="margin-bottom:10px"><h2 style="margin:0">Ведомость</h2>${editable.length ? '<button class="btn pri" id="accrue">Начислить / пересчитать</button>' : ''}</div>
-      ${d.rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Сотрудник</th><th>Оклад</th><th>Процент</th><th>Премия</th><th>Удержание</th><th>Начислено</th><th>Налоги</th><th>На руки</th><th>Статус</th><th></th></tr></thead><tbody>
-        ${d.rows.map(r => `<tr><td><b>${esc(r.name)}</b><div class="muted small">${esc(r.position)}</div></td><td>${money(r.base)}</td><td title="${r.bonus_base != null ? 'от ' + money(r.bonus_base) : ''}">${money(r.bonus)}${r.staff?.percent ? `<div class="muted small">${r.staff.percent}% ${r.staff.percent_base === 'own' ? 'своих' : 'всех'}</div>` : ''}</td>
-          <td>${num(r, 'extra')}</td><td>${num(r, 'penalty')}</td><td>${money(r.gross)}</td><td title="ИПН ${money(r.ipn)}, ОПВ ${money(r.opv)}, ВОСМС ${money(r.vosms)}; работодатель: ОПВР ${money(r.opvr)}, СО ${money(r.so)}, ООСМС ${money(r.oosms)}">${money(r.withheld + r.employer)}</td><td><b>${money(r.net)}</b></td><td>${ST[r.status]}</td>
-          <td class="nowrap">${r.status === 'accrued' ? `<button class="btn sm pri" data-pay="${r.id}">Выплатить</button> <button class="btn sm ghost" data-unacc="${r.id}" title="Удалить начисление" aria-label="Удалить начисление">✕</button>` : ''}</td></tr>`).join('')}
-        </tbody></table></div><p class="muted small" style="margin-top:8px">Наведите на сумму налогов, чтобы увидеть ИПН, ОПВ, ВОСМС и взносы работодателя. Выплата создаёт расходы «Зарплата» и «Налоги и взносы с ФОТ».</p>`
+      ${d.rows.length ? `<div class="tbl-wrap"><table class="tbl resp"><thead><tr><th>Сотрудник</th><th>Оклад</th><th>Процент</th><th>Премия</th><th>Удержание</th><th>Начислено</th><th>Налоги</th><th>На руки</th><th>Статус</th><th></th></tr></thead><tbody>
+        ${d.rows.map(r => `<tr><td data-label="Сотрудник"><b>${esc(r.name)}</b><div class="muted small">${esc(r.position)}</div></td><td data-label="Оклад">${money(r.base)}</td><td data-label="Процент">${money(r.bonus)}${r.staff?.percent ? `<div class="muted small">${r.staff.percent}% ${r.staff.percent_base === 'own' ? 'своих' : 'всех'}${r.bonus_base != null ? ' от ' + money(r.bonus_base) : ''}</div>` : ''}</td>
+          <td data-label="Премия">${num(r, 'extra')}</td><td data-label="Удержание">${num(r, 'penalty')}</td><td data-label="Начислено">${money(r.gross)}</td><td data-label="Налоги"><span class="tipable" tabindex="0" data-tip="ИПН ${money(r.ipn)}, ОПВ ${money(r.opv)}, ВОСМС ${money(r.vosms)}; работодатель: ОПВР ${money(r.opvr)}, СО ${money(r.so)}, ООСМС ${money(r.oosms)}">${money(r.withheld + r.employer)}</span></td><td data-label="На руки"><b>${money(r.net)}</b></td><td data-label="Статус">${ST[r.status]}</td>
+          <td class="nowrap" data-label="">${r.status === 'accrued' ? `<button class="btn sm pri" data-pay="${r.id}">Выплатить</button> <button class="btn sm ghost" data-unacc="${r.id}" title="Удалить начисление" aria-label="Удалить начисление">✕</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div><p class="muted small" style="margin-top:8px">Нажмите на сумму налогов, чтобы увидеть ИПН, ОПВ, ВОСМС и взносы работодателя. Выплата создаёт расходы «Зарплата» и «Налоги и взносы с ФОТ».</p>${GLOSSARY}`
         : '<div class="empty"><b>В ведомости никого нет</b>Добавьте сотрудников ниже.</div>'}</div>
       <div class="card"><div class="row between"><h2>Сотрудники</h2><button class="btn sm" id="addStaff">+ Сотрудник</button></div>
         ${sd.staff.map(s => `<div class="list-row"><div class="grow"><b>${esc(s.name)}</b> ${s.active ? '' : '<span class="badge b-cancelled">Не работает</span>'}<div class="muted small">${esc(s.position || '—')} · оклад ${money(s.salary)}${s.percent ? ` + ${s.percent}% ${s.percent_base === 'own' ? 'от своих заказов' : 'от выручки'}` : ''}</div></div><button class="btn sm" data-edit="${s.id}">Изменить</button></div>`).join('') || '<p class="muted">Пока никого</p>'}</div>`;
@@ -853,6 +965,13 @@ pages.fixed = async (_, my) => {
 };
 
 /* налоги */
+/* Сокращения из налогового кодекса РК — владельцу студии без бухгалтера они непонятны */
+const GLOSSARY = `<details class="gloss"><summary>Что значат ИПН, ОПВ, ВОСМС и другие сокращения</summary><dl class="kv small">
+  <dt>ФОТ</dt><dd>фонд оплаты труда — все начисленные зарплаты</dd><dt>ИПН</dt><dd>индивидуальный подоходный налог, удерживается из зарплаты</dd>
+  <dt>ОПВ</dt><dd>обязательные пенсионные взносы сотрудника, удерживаются из зарплаты</dd><dt>ВОСМС</dt><dd>взносы сотрудника на медицинское страхование</dd>
+  <dt>ОПВР</dt><dd>пенсионные взносы за счёт работодателя</dd><dt>СО</dt><dd>социальные отчисления работодателя</dd>
+  <dt>ООСМС</dt><dd>отчисления работодателя на медицинское страхование</dd><dt>МРП</dt><dd>месячный расчётный показатель — от него считаются вычеты и штрафы</dd>
+  <dt>МЗП</dt><dd>минимальная заработная плата</dd></dl></details>`;
 const SET_FIELDS = [['income_tax_rate', 'Ставка налога с дохода, %'], ['mrp', 'МРП, ₸'], ['mzp', 'МЗП, ₸'], ['ipn', 'ИПН, %'], ['opv', 'ОПВ, %'], ['vosms', 'ВОСМС, %'], ['deduction_mrp', 'Вычет по ИПН, МРП'], ['opvr', 'ОПВР, %'], ['so', 'СО, %'], ['oosms', 'ООСМС, %']];
 pages.taxes = async (_, my) => {
   const m = await finMeta(); if (stale(my)) return;
@@ -868,7 +987,7 @@ pages.taxes = async (_, my) => {
           ${kv('Режим', esc(d.regime_ru))}${kv('База за период', money(d.base))}${kv('Ставка', d.rate + '%')}${kv('Начислено', money(d.tax))}${kv('Уплачено', money(d.paid))}<div class="pl sum total"><span>Осталось уплатить</span><b>${money(d.due)}</b></div></div>
         <div class="card"><h2>С зарплаты за период</h2>${kv('Фонд оплаты труда', money(pt.gross))}${kv('ИПН', money(pt.ipn))}${kv('ОПВ', money(pt.opv))}${kv('ВОСМС', money(pt.vosms))}${kv('ОПВР (работодатель)', money(pt.opvr))}${kv('СО (работодатель)', money(pt.so))}${kv('ООСМС (работодатель)', money(pt.oosms))}
           <div class="pl sum total"><span>Всего</span><b>${money(pt.total)}</b></div><p class="muted small" style="margin-top:8px">Уплачено при выплате зарплаты: ${money(pt.paid)}</p></div>
-        <div class="card"><h2>Сроки</h2><ul class="deadl">${d.deadlines.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+        ${GLOSSARY.replace('class="gloss"', 'class="gloss card"')}<div class="card"><h2>Сроки</h2><ul class="deadl">${d.deadlines.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
         <div class="card"><h2>Ставки и показатели</h2><p class="muted small" style="margin-bottom:12px">По умолчанию — ориентир на 2026 год. Сверьте с бухгалтером: ставку упрощёнки может менять местный маслихат.</p>
           ${S.tenant.is_demo ? '<p class="muted small" style="margin-bottom:12px">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : ''}<form id="sf" novalidate><fieldset ${S.tenant.is_demo ? 'disabled' : ''} style="border:0;padding:0;margin:0">${fld('regime', 'Режим налогообложения', `<select id="x-regime" name="regime">${Object.entries(m.regimes).map(([k, l]) => `<option value="${k}" ${st.regime === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`)}
           <div class="grid2">${SET_FIELDS.map(([k, l]) => fld(k, l, `<input id="x-${k}" name="${k}" type="number" step="any" min="0" value="${st[k]}">`, `по умолчанию ${m.defaults[k]}`)).join('')}</div>
@@ -894,11 +1013,11 @@ pages.reports = async (_, my) => {
     const COLS = [['orders', 'Заказы', false], ['revenue', 'Выручка'], ['other_income', 'Прочие доходы'], ['purchases', 'Закуп'], ['payroll', 'ФОТ'], ['taxes', 'Налоги'], ['other_expenses', 'Прочие'], ['expenses', 'Все расходы'], ['profit', 'Прибыль'], ['margin', 'Маржа']];
     const cell = (r, k, isMoney) => k === 'margin' ? `${r.margin}%` : isMoney === false ? r[k] : k === 'profit' ? `<span class="${r.profit < 0 ? 'neg' : ''}">${signMoney(r.profit)}</span>` : money(r[k]);
     view().innerHTML = pageHead('Отчёты', 'Прибыль и убытки по месяцам', monthNav(`${year} год`, n => { S.fin.year = year + n; load().catch(e => showError(e, route)); }) + '<button class="btn" id="csvPl">P&L в CSV</button><button class="btn" id="csvOps">Операции за год</button>') + `
-      <div class="kpis">${kpi('Выручка за год', money(t.revenue), `${t.orders} заказов`)}${kpi('Расходы', money(t.expenses))}${kpi('Чистая прибыль', signMoney(t.profit), `маржа ${t.margin}%`, t.profit < 0 ? 'bad' : 'good')}${kpi('Изъято владельцем', money(t.owner_out))}</div>
+      <div class="kpis">${kpi('Выручка за год', money(t.revenue), `${t.orders} заказов`)}${kpi('Расходы', money(t.expenses))}${kpi('Чистая прибыль', signMoney(t.profit), `маржа ${t.margin}%`, t.profit < 0 ? 'bad' : t.profit > 0 ? 'good' : '')}${kpi('Изъято владельцем', money(t.owner_out))}</div>
       <div class="card" style="margin-bottom:18px"><div class="row between"><h2>Чистая прибыль по месяцам</h2><span class="muted small">зелёный — прибыль, красный — убыток</span></div>${vbars(d.months.map((r, i) => ({ label: r.label, short: MS[i], value: r.profit, muted: r.future, tip: `${r.label}: прибыль ${signMoney(r.profit)} · выручка ${money(r.revenue)} · расходы ${money(r.expenses)}` })), { signed: true })}</div>
-      <div class="card" style="margin-bottom:18px"><h2>Отчёт о прибыли и убытках</h2><div class="tbl-wrap"><table class="tbl num"><thead><tr><th>Месяц</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead>
-        <tbody>${d.months.filter(r => r.orders || r.revenue || r.expenses || r.other_income || r.month === S.today.slice(0, 7)).map(r => `<tr><td>${esc(r.label)}</td>${COLS.map(([k, , mm]) => `<td>${cell(r, k, mm)}</td>`).join('')}</tr>`).join('')}</tbody>
-        <tfoot><tr><td>Итого</td>${COLS.map(([k, , mm]) => `<td>${cell(t, k, mm)}</td>`).join('')}</tr></tfoot></table></div></div>
+      <div class="card" style="margin-bottom:18px"><h2>Отчёт о прибыли и убытках</h2><div class="tbl-wrap"><table class="tbl num resp"><thead><tr><th>Месяц</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead>
+        <tbody>${d.months.filter(r => r.orders || r.revenue || r.expenses || r.other_income || r.month === S.today.slice(0, 7)).map(r => `<tr><td data-label="Месяц"><b>${esc(r.label)}</b></td>${COLS.map(([k, l, mm]) => `<td data-label="${l}">${cell(r, k, mm)}</td>`).join('')}</tr>`).join('')}</tbody>
+        <tfoot><tr><td data-label="Год"><b>Итого</b></td>${COLS.map(([k, l, mm]) => `<td data-label="${l}">${cell(t, k, mm)}</td>`).join('')}</tr></tfoot></table></div></div>
       <div class="two"><div class="card"><h2>Выручка по каналам за год</h2>${hbars(d.channels.map(c => ({ label: `${c.channel} · ${c.orders} зак.`, value: c.revenue })), t.revenue)}</div>
         <div class="card"><h2>Расходы по статьям за год</h2>${hbars(t.by_category.map(c => ({ label: c.category, value: c.amount })), t.expenses)}</div></div>`;
     $('#csvPl').onclick = () => downloadCsv(`pnl-${year}.csv`, [['Месяц', ...COLS.map(c => c[1])], ...[...d.months, { ...t, label: 'Итого' }].map(r => [r.label, ...COLS.map(([k]) => r[k])])]);
