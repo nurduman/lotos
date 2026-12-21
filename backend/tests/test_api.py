@@ -338,3 +338,16 @@ def test_demo_resets_next_day(server, mgr):
     assert new != old and owner(f"SELECT count(*) FROM tenants WHERE id = '{old}'") == "0"
     assert not [o for o in fresh.get("/api/orders", date="all").json()["orders"] if o["name"] == "Вчерашний"]
     assert mgr.get("/api/orders").status_code == 401  # вчерашний токен больше не действует
+
+
+# ---------------- RM-09: заголовки безопасности ----------------
+def test_security_headers(server):
+    for path in ("/", "/app.js", "/api/health", "/api/nope"):
+        h = requests.get(server + path, timeout=5).headers
+        assert "frame-ancestors 'none'" in h["Content-Security-Policy"] and "script-src 'self';" in h["Content-Security-Policy"], path
+        assert h["X-Frame-Options"] == "DENY" and h["X-Content-Type-Options"] == "nosniff", path
+        assert h["Referrer-Policy"] == "strict-origin-when-cross-origin" and "camera=()" in h["Permissions-Policy"], path
+        assert "Strict-Transport-Security" not in h, path  # по HTTP HSTS не отправляем
+    h = requests.get(server + "/api/health", headers={"x-forwarded-proto": "https"}, timeout=5).headers
+    assert h["Strict-Transport-Security"].startswith("max-age=31536000")
+    assert requests.get(server + "/", timeout=5).headers["Content-Security-Policy"].count("frame-ancestors") == 1

@@ -98,6 +98,44 @@ def _make_endpoint(r, db: Database, settings: Settings):
     return endpoint
 
 
+# Заголовки безопасности для всех ответов (RM-09). Интерфейс не использует встроенные скрипты и сторонние ресурсы,
+# поэтому скрипты разрешены только со своего адреса; стили в разметке задаются атрибутом style — для них 'unsafe-inline'.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+       "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+SECURITY_HEADERS = [
+    (b"content-security-policy", CSP.encode()),
+    (b"x-frame-options", b"DENY"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+]
+HSTS = (b"strict-transport-security", b"max-age=31536000; includeSubDomains")
+
+
+class SecurityHeaders:
+    """ASGI-обёртка: добавляет заголовки безопасности. HSTS — только для HTTPS (в том числе за прокси Render)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        hdrs = dict(scope.get("headers") or [])
+        https = scope.get("scheme") == "https" or hdrs.get(b"x-forwarded-proto", b"").split(b",")[0].strip() == b"https"
+
+        async def send_with_headers(msg):
+            if msg["type"] == "http.response.start":
+                have = {k.lower() for k, _ in msg.get("headers", [])}
+                extra = [h for h in SECURITY_HEADERS if h[0] not in have]
+                if https:
+                    extra.append(HSTS)
+                msg = {**msg, "headers": list(msg.get("headers", [])) + extra}
+            await send(msg)
+        await self.app(scope, receive, send_with_headers)
+
+
 def build_app(db: Database, settings: Settings) -> Starlette:
     routes = [SRoute(r.path, _make_endpoint(r, db, settings), methods=[r.method]) for r in ROUTES]
     static_root = os.path.realpath(settings.static_dir)
@@ -114,7 +152,7 @@ def build_app(db: Database, settings: Settings) -> Starlette:
                 return Response("frontend не найден", status_code=404)
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         cache = "no-cache" if full.endswith(".html") else "public, max-age=300"
-        return FileResponse(full, media_type=ctype, headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})
+        return FileResponse(full, media_type=ctype, headers={"Cache-Control": cache})
 
     routes += [SRoute("/api/{rest:path}", api_not_found, methods=["GET", "POST", "PATCH", "PUT", "DELETE"]),
                SRoute("/", static), SRoute("/{path:path}", static)]
@@ -135,4 +173,5 @@ def build_app(db: Database, settings: Settings) -> Starlette:
 
     app = Starlette(routes=routes, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=800)
+    app.add_middleware(SecurityHeaders)
     return app

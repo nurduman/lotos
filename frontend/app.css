@@ -217,3 +217,13 @@ label{font-weight:600;font-size:13px;display:block;margin-bottom:5px}
   .login h1{font-size:26px}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* Сенсорные экраны (RM-20): цели касания не меньше 44×44 px (WCAG 2.5.5, Apple HIG),
+   шрифт полей 16 px — иначе iPhone увеличивает страницу при фокусе в поле. */
+@media (pointer:coarse){
+  .btn,.btn.sm,.chip,.month-nav .btn,.mobbar button{min-height:44px}
+  .btn.sm{padding:8px 14px}
+  .tbl input.cell{min-height:44px}
+  .chk input{width:28px;height:28px}
+  .tabbar a{min-height:48px;justify-content:center}
+  input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number],input[type=date],input[type=time],input[type=search],select,textarea{font-size:16px}
+}

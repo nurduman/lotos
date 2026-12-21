@@ -693,7 +693,9 @@ function hbars(rows, total) {
   return rows.length ? rows.map(r => `<div class="hb" tabindex="0" data-tip="${esc(`${r.label}: ${money(r.value)}${total ? ` (${Math.round(r.value * 100 / total)}%)` : ''}`)}"><div class="row between"><span>${esc(r.label)}</span><b>${money(r.value)}</b></div><div class="bar"><i style="width:${Math.max(1, r.value / max * 100)}%"></i></div></div>`).join('') : '<p class="muted">Нет данных за период</p>';
 }
 function downloadCsv(name, rows) {
-  const cell = v => { const t = String(v ?? ''); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  // Текст, начинающийся с = + - @ (или табуляции), Excel может выполнить как формулу: экранируем апострофом.
+  // Числа (суммы, в том числе отрицательные) не трогаем.
+  const cell = v => { let t = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[;"\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   const blob = new Blob(['﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
