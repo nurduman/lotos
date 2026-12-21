@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 e2e/shots/
 .env
+
+# снимки и скриншоты Playwright MCP
+.playwright-mcp/
