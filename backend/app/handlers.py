@@ -80,10 +80,12 @@ def order_view(o: dict, role: str) -> dict:
     o["status_ru"] = rules.STATUS_RU[o["status"]]
     in_work = o["status"] in ("assembling", "ready")
     o["unread"] = o["status"] == "assembling" and o["sent_rev"] > 0 and o["ack_rev"] < o["sent_rev"]
-    o["unsent"] = o["sent_rev"] > 0 and o["rev"] > o["sent_rev"] and in_work
+    # «флорист не знает об изменениях» — только если менялось то, что важно для сборки (не телефон и не оплата)
+    o["unsent"] = o["sent_rev"] > 0 and o.pop("florist_unsent", 0) > 0 and in_work
     o["changed"] = o["edits"] > 0
     if role == "florist":
-        for k in ("phone", "addr", "price", "pay", "channel", "client_id", "created_at"):
+        # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
+        for k in ("phone", "addr", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
             o.pop(k, None)
     return o
 
@@ -125,7 +127,8 @@ async def health(c: Ctx):
 
 @route("GET", "/api/config", auth=False)
 async def config(c: Ctx):
-    return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "statuses": rules.STATUS_RU,
+    return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "pay_methods": rules.PAY_METHODS,
+            "delivery": rules.DELIVERY, "statuses": rules.STATUS_RU,
             "today": c.today.isoformat()}
 
 
@@ -317,6 +320,7 @@ async def _send(c: Ctx, o: dict, text: str):
 @route("POST", "/api/orders", roles=MANAGER)
 async def orders_create(c: Ctx):
     clean, errors = rules.validate_order(c.body, c.today)
+    errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
     # Повтор той же формы (двойной клик, повтор после обрыва связи) возвращает уже созданный заказ
@@ -393,7 +397,7 @@ async def _check_stale(c: Ctx, o: dict, clean: dict) -> None:
     if base >= o["rev"]:
         return
     theirs = [dict(ch, actor=e["actor_name"]) for e in await repo.order_events(c.s, o["id"])
-              if e["kind"] == "edit" and (e["rev"] or 0) > base for ch in e["changes"]]
+              if e["kind"] in ("edit", "payment") and (e["rev"] or 0) > base for ch in e["changes"]]
     clash = {ch["field"] for ch in theirs if ch["field"] in clean and rules._norm(clean[ch["field"]]) != rules._norm(o.get(ch["field"]))}
     if clash:
         raise ApiError(409, "stale", "Пока вы редактировали, заказ изменил другой сотрудник. Проверьте поля и сохраните ещё раз.",
@@ -401,12 +405,23 @@ async def _check_stale(c: Ctx, o: dict, clean: dict) -> None:
                        {"order": order_view(o, "manager"), "theirs": [ch for ch in theirs if ch["field"] in clash]})
 
 
+_PATCH_META = {"base_rev", "form_id", "notify"}
+
+
 @route("PATCH", "/api/orders/{id}", roles=MANAGER)
 async def order_patch(c: Ctx):
     o = await _load(c, c.params["id"], lock=True)
-    if o["status"] in ("done", "cancelled"):
-        raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя")
-    clean, errors = rules.validate_order(c.body, c.today, require_all=False, allow_past=True)
+    # В выполненном заказе можно только отметить оплату: клиент часто доплачивает при получении
+    pay_only = set(c.body) - _PATCH_META <= {"paid", "pay_method"}
+    if o["status"] == "cancelled" or (o["status"] == "done" and not pay_only):
+        raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя" + (" — можно только отметить оплату" if o["status"] == "done" else ""))
+    clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True)
+    if clean.get("delivery") == "delivery" and not clean.get("addr", o["addr"]) and "addr" not in errors:
+        errors["addr"] = "Укажите адрес доставки"
+    if clean.get("delivery") == o["delivery"]:
+        clean.pop("delivery")
+    if not errors.keys() & {"price", "paid"}:
+        errors.update(rules.settle_payment(clean, o))
     if "due_date" in clean and clean["due_date"] != o["due_date"] and rules.parse_date(clean["due_date"]) < c.today:
         errors["due_date"] = "Дата уже прошла"
     if errors:
@@ -419,7 +434,9 @@ async def order_patch(c: Ctx):
     if "phone" in clean or "name" in clean:
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
-    await repo.add_event(c.s, c.tid, o["id"], c.user, "edit", ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
+    payment = {d["field"] for d in diff} <= rules.PAYMENT_FIELDS
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "payment" if payment else "edit",
+                         "Отмечена оплата" if payment else ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
     eprops = {"order_id": o["id"], "fields": sorted(d["field"] for d in diff)}
     fid = experiments.form_id(c.body.get("form_id"))
     if fid:

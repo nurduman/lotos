@@ -18,7 +18,7 @@ async def save_settings(s, tid, data: dict):
 async def revenue(s, a, b) -> dict:
     return await s.one(
         "SELECT count(*)::int AS orders, coalesce(sum(price), 0)::bigint AS revenue, "
-        "coalesce(sum(price) FILTER (WHERE pay <> 'Оплачено'), 0)::bigint AS unpaid "
+        "coalesce(sum(price - least(paid, price)) FILTER (WHERE pay <> 'Оплачено'), 0)::bigint AS unpaid "
         "FROM orders WHERE status = 'done' AND due_date BETWEEN CAST(:a AS text)::date AND CAST(:b AS text)::date", {"a": a, "b": b})
 
 
@@ -48,7 +48,7 @@ async def pipeline(s, a, b) -> dict:
 
 async def unpaid_orders(s, limit=30):
     return await s.fetch(
-        "SELECT id, number, name, phone, due_date, price, pay, status FROM orders "
+        "SELECT id, number, name, phone, due_date, price, paid, price - least(paid, price) AS due, pay, status FROM orders "
         "WHERE status IN ('done','delivery','ready') AND pay <> 'Оплачено' AND price > 0 ORDER BY due_date, number LIMIT CAST(:l AS text)::int", {"l": limit})
 
 
