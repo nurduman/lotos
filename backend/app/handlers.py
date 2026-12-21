@@ -86,7 +86,7 @@ def order_view(o: dict, role: str) -> dict:
     o["changed"] = o["edits"] > 0
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
-        for k in ("phone", "addr", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
+        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
             o.pop(k, None)
         o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
     else:
@@ -153,7 +153,8 @@ def _throttle(key: str, limit=10, window=300, msg="Слишком много п�
 
 def tenant_view(t: dict) -> dict:
     return {"name": t["name"], "is_demo": t["is_demo"], "features": experiments.features(t["id"], t.get("features")),
-            "channels": t.get("channels") or rules.CHANNELS, "channel_suggest": rules.CHANNEL_SUGGEST}
+            "channels": t.get("channels") or rules.CHANNELS, "channel_suggest": rules.CHANNEL_SUGGEST,
+            "city": t.get("city") or "Алматы", "cities": list(rules.CITIES)}
 
 
 def user_view(u: dict) -> dict:

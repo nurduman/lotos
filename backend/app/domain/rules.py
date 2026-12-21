@@ -26,6 +26,11 @@ TRACKED = list(LABELS)
 PAYMENT_FIELDS = {"paid", "pay", "pay_method"}
 FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "pack", "card", "comment", "delivery", "recipient_name"}
 
+# Структурированный адрес доставки: из частей сервер собирает строку addr (её видят поиск, дубли, курьер и WhatsApp)
+CITIES = {"Алматы": (76.9286, 43.2567), "Астана": (71.4704, 51.1605)}  # центр города: точка поиска подсказок 2GIS
+ADDR_KINDS = {"flat": "Квартира", "house": "Частный дом", "office": "Офис", "other": "Другое"}
+ADDR_PARTS = {"city": 40, "street": 120, "house": 20, "entrance": 10, "floor": 10, "apt": 20, "intercom": 20, "kind": 10}
+
 MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 500, "comment": 300}
 
 
@@ -79,11 +84,22 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
         else:
             clean["lines"] = lines
     has_lines = bool(clean.get("lines"))
+    if has("addr_parts") and not pickup:
+        parts, err = parse_addr_parts(data["addr_parts"])
+        if err:
+            errors.update(err)
+        elif parts:
+            clean["addr_parts"] = parts
+            data = {**data, "addr": compose_addr(parts)}  # строка адреса всегда из частей, если они есть
+    if pickup and (has("addr_parts") or has("addr")):
+        clean["addr_parts"] = {}
     for k in ("name", "addr", "items"):
         if has(k) or require_all:
             v = str(data.get(k) or "").strip()
             if not v and k == "addr" and pickup:
                 clean[k] = ""  # самовывоз: адрес не нужен
+            elif not v and k == "addr" and any(e.startswith("addr_") for e in errors):
+                pass  # ошибка уже показана у нужной части адреса
             elif not v and k == "items" and has_lines:
                 clean[k] = ""  # состав выбран из склада, описание необязательно
             elif not v:
@@ -192,6 +208,48 @@ def settle_payment(clean: dict, old: dict | None = None) -> dict:
     return {}
 
 
+def parse_addr_parts(raw) -> tuple[dict, dict]:
+    """Части адреса из формы. Пустой объект — адрес введён одной строкой (старые клиенты API, Kaspi, разбор чата).
+    Ошибки — по ключам addr_<часть>, чтобы форма подсветила нужное поле."""
+    if raw in (None, "", {}):
+        return {}, {}
+    if not isinstance(raw, dict) or set(raw) - set(ADDR_PARTS):
+        return {}, {"addr": "Неверный адрес"}
+    parts, errors = {}, {}
+    for k, mx in ADDR_PARTS.items():
+        v = re.sub(r"\s+", " ", str(raw.get(k) or "")).strip()
+        if len(v) > mx:
+            errors["addr_" + k] = f"Слишком длинно (максимум {mx} символов)"
+        elif v:
+            parts[k] = v
+    if not parts:
+        return {}, {}
+    if parts.get("kind", "flat") not in ADDR_KINDS:
+        errors["addr_kind"] = "Выберите тип здания"
+    if not parts.get("street"):
+        errors["addr_street"] = "Укажите улицу или микрорайон"
+    if not parts.get("house"):
+        errors["addr_house"] = "Укажите номер дома"
+    return ({} if errors else parts), errors
+
+
+def compose_addr(p: dict) -> str:
+    """«Алматы, ул. Абая, 10, подъезд 2, этаж 5, кв. 12, домофон 12К» — одна строка для курьера и поиска."""
+    kind = p.get("kind", "flat")
+    out = [p.get("city", ""), p.get("street", ""), p.get("house", "")]
+    if kind == "house":
+        out.append("частный дом")
+    if p.get("entrance"):
+        out.append(f"подъезд {p['entrance']}")
+    if p.get("floor"):
+        out.append(f"этаж {p['floor']}")
+    if p.get("apt"):
+        out.append(("офис " if kind == "office" else "кв. ") + p["apt"])
+    if p.get("intercom"):
+        out.append(f"домофон {p['intercom']}")
+    return ", ".join(x for x in out if x)[: MAXLEN["addr"]]
+
+
 def parse_lines(raw) -> tuple[list[dict], str | None]:
     """Строки состава из формы: [{item_id, qty}]. Одна позиция — одна строка (повторы складываются)."""
     if not isinstance(raw, list):
@@ -267,6 +325,8 @@ def diff_order(old: dict, new: dict) -> list[dict]:
 
 def norm_addr(a: str) -> str:
     a = (a or "").lower().replace("ё", "е")
+    # подъезд, этаж и домофон не меняют адрес: «Абая 10, кв 5» и «Алматы, Абая, 10, подъезд 2, кв. 5» — одно место
+    a = re.sub(r"\b(?:подъезд|этаж|домофон)\s*[^,\s]+|\bчастный дом\b|^\s*(?:г\.?\s*)?(?:алматы|астана)\b", " ", a)
     a = re.sub(r"\b(улица|ул|проспект|пр-т|пр|мкр|микрорайон|дом|д|квартира|кв|кабинет|офис)\b\.?", " ", a)
     return re.sub(r"[^a-zа-я0-9]+", "", a)
 

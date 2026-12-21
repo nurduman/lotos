@@ -5,7 +5,7 @@ _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # конст
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
-  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
@@ -21,7 +21,7 @@ async def current_user(s, user_id):
 
 
 async def tenant_info(s, tid):
-    return await s.one("SELECT id, name, is_demo, features, channels FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return await s.one("SELECT id, name, is_demo, features, channels, city FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
 
 
 async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None, status=None, changed=False, florist=False):
@@ -99,15 +99,16 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text)) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
-         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id")})
+         "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id"),
+         "ap": f.get("addr_parts", {})})
     return row["id"]
 
 
@@ -115,7 +116,7 @@ async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
             "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
-            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb"}
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
@@ -267,6 +268,21 @@ async def set_user_roles(s, uid, role, also_florist):
 async def set_channels(s, tid, channels):
     await s.run("UPDATE tenants SET channels = ARRAY(SELECT jsonb_array_elements_text(CAST(:c AS text)::jsonb)) WHERE id = CAST(:t AS uuid)",
                 {"t": tid, "c": channels})
+
+
+async def set_city(s, tid, city):
+    await s.run("UPDATE tenants SET city = CAST(:c AS text) WHERE id = CAST(:t AS uuid)", {"t": tid, "c": city})
+
+
+async def address_history(s, q, city, limit=5):
+    """Адреса прошлых заказов студии, где улица и дом содержат все слова q (для подсказки — работает и без 2GIS)."""
+    return await s.fetch(
+        "SELECT addr_parts AS parts, addr FROM (SELECT DISTINCT ON (lower(o.addr)) o.addr_parts, o.addr, o.created_at FROM orders o "
+        " WHERE o.addr_parts <> '{}'::jsonb AND coalesce(o.addr_parts->>'city', '') IN ('', CAST(:city AS text)) "
+        " AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array(lower(CAST(:q AS text)), ' ')) w "  # каждое слово запроса — в улице или доме
+        "   WHERE position(w in lower(concat_ws(' ', o.addr_parts->>'street', o.addr_parts->>'house'))) = 0) "
+        " ORDER BY lower(o.addr), o.created_at DESC) h ORDER BY created_at DESC LIMIT CAST(:n AS text)::int",
+        {"q": q, "city": city, "n": limit})
 
 
 async def set_user_active(s, uid, active):
