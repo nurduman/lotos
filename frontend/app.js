@@ -66,6 +66,24 @@ function payText(o) {
   return 'Не оплачено';
 }
 const payBadge = o => `<span class="badge ${PAY_CLS[o.pay] || ''}">${esc(payText(o))}</span>`;
+/* Сколько минут до времени заказа по часам студии (Алматы) */
+function minsLeft(o) {
+  const now = new Date().toLocaleString('sv-SE', { timeZone: TZ }).replace(' ', 'T').slice(0, 16);
+  return Math.round((Date.parse(`${o.due_date}T${o.due_time}Z`) - Date.parse(now + 'Z')) / 60000);
+}
+const fmtMins = m => (m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
+function dueBadge(o, statuses = ['new', 'assembling', 'ready']) {
+  if (!statuses.includes(o.status)) return '';
+  const m = minsLeft(o);
+  if (m > 120) return '';
+  if (m < 0) return `<span class="badge b-alert">Опаздывает на ${fmtMins(-m)}</span>`;
+  return `<span class="badge ${m <= 30 ? 'b-alert' : 'b-warn'}">Через ${fmtMins(m)}</span>`;
+}
+const QUESTION_BADGE = { open: '<span class="badge b-alert">Вопрос флориста</span>', answered: '' };
+const waLink = (phone, text) => `https://wa.me/${String(phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+/* Переписка флориста с менеджером по заказу: вопросы и ответы из журнала заказа */
+const qaThread = events => events.filter(e => e.kind === 'question' || e.kind === 'answer')
+  .map(e => `<div class="qa ${e.kind}"><div class="qa-h">${e.kind === 'question' ? 'Вопрос флориста' : 'Ответ менеджера'} · ${esc(e.actor_name)} · ${fmtWhen(e.at)}</div><div>${esc(e.text)}</div></div>`).join('');
 const phoneLink = p => (p ? `<a href="tel:${esc(p)}">${esc(fmtPhone(p))}</a>` : '');
 const diffHtml = changes => `<ul class="diff">${changes.map(c => `<li><b>${esc(c.label)}:</b> <s>${esc(changeVal(c.field, c.was))}</s> → <b>${esc(changeVal(c.field, c.now))}</b></li>`).join('')}</ul>`;
 
@@ -413,6 +431,8 @@ pages.login = async () => {
 const COLS = ['new', 'assembling', 'ready', 'delivery', 'done'];
 function orderCard(o, withDay) {
   const flags = [];
+  if (o.question === 'open') flags.push(QUESTION_BADGE.open);
+  if (!o.overdue && o.due_date === S.today) flags.push(dueBadge(o));
   if (o.unsent) flags.push('<span class="badge b-alert">Флорист не знает об изменениях</span>');
   else if (o.unread) flags.push('<span class="badge b-warn pulse">Флорист не прочитал</span>');
   else if (o.changed && ['new', 'assembling', 'ready'].includes(o.status)) flags.push('<span class="badge b-warn">Изменён</span>');
@@ -437,6 +457,7 @@ pages.board = async (_, my) => {
     const data = await api('GET', '/orders?' + qs);
     if (stale(my)) return;
     S.today = data.today; draw(data.orders);
+    setCount('board', data.orders.filter(o => o.question === 'open').length);
   };
   const draw = orders => {
     const by = s => orders.filter(o => o.status === s);
@@ -532,13 +553,29 @@ pages.new = async () => {
 };
 
 /* ---------- карточка заказа (менеджер) ---------- */
+/* Готовые сообщения в WhatsApp: текст подставляется, менеджер только нажимает «Отправить» */
+function contactCard(o) {
+  const day = fmtDay(o.due_date).toLowerCase(), left = Math.max(0, o.price - o.paid), first = (o.name || '').split(' ')[0];
+  const forCustomer = [
+    ['Заказ принят', `Здравствуйте, ${first}! Заказ №${o.number} принят: ${o.items}. ${o.delivery === 'pickup' ? 'Самовывоз' : 'Доставка'} ${day} в ${o.due_time}.${o.pay !== 'Оплачено' && left ? ` К оплате: ${money(left)}.` : ''}`],
+    o.delivery === 'pickup' ? ['Букет готов', `Здравствуйте, ${first}! Ваш букет по заказу №${o.number} готов, можно забирать.`]
+      : ['Курьер выехал', `Здравствуйте, ${first}! Курьер выехал с вашим заказом №${o.number}, будет около ${o.due_time}.`],
+    ...(o.pay !== 'Оплачено' && left ? [['Напомнить об оплате', `Здравствуйте, ${first}! По заказу №${o.number} осталось оплатить ${money(left)}. Можно через Kaspi.`]] : []),
+  ];
+  const forRecipient = o.recipient_phone ? [['Предупредить о доставке', `Здравствуйте! Для вас букет, курьер привезёт ${day} около ${o.due_time}. Вам удобно принять?`]] : [];
+  const links = (phone, list) => list.map(([l, t]) => `<a class="btn sm" href="${esc(waLink(phone, t))}" target="_blank" rel="noopener">${esc(l)}</a>`).join('');
+  return `<div class="card" id="contact"><h2>Написать в WhatsApp</h2>
+    <div class="kv-h" style="margin-top:0">Заказчику · ${esc(o.name)}</div><div class="row wrap">${links(o.phone, forCustomer)}</div>
+    ${forRecipient.length ? `<div class="kv-h">Получателю · ${esc(o.recipient_name || fmtPhone(o.recipient_phone))}</div><div class="row wrap">${links(o.recipient_phone, forRecipient)}</div>` : ''}
+    <p class="muted small" style="margin-top:10px">Откроется WhatsApp с готовым текстом — проверьте и отправьте.</p></div>`;
+}
 function timeline(events) {
-  const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус' };
-  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
+  const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус', question: 'Вопрос флориста', answer: 'Ответ менеджера' };
+  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(['question', 'answer'].includes(e.kind) ? ICON[e.kind] : e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['question', 'answer'].includes(e.kind) ? `<div class="qa-text">${esc(e.text)}</div>` : ''}${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
 }
 pages.order = async (id, my) => {
   let d = null, editing = false;
-  const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing) draw(); };
+  const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing && !$('#ans')?.value) draw(); };
   const call = async (path, body, okMsg, btn) => {
     busy(btn, true); S.busy = true;
     try { const r = await api('POST', `/orders/${id}${path}`, body || {}); if (okMsg) toast(okMsg, 'good'); await load(); return r; }
@@ -550,6 +587,10 @@ pages.order = async (id, my) => {
     if (o.unsent) alerts += `<div class="alert warn"><b>Флорист ещё не знает об изменениях</b>${diffHtml(d.unsent_changes.flatMap(e => e.changes))}<div style="margin-top:10px"><button class="btn pri sm" data-act="send">Отправить флористу</button></div></div>`;
     else if (o.unread) alerts += '<div class="alert info"><b>Флорист ещё не прочитал изменения</b>Когда прочитает, здесь и в журнале появится отметка.</div>';
     if (o.status === 'cancelled') alerts += '<div class="alert bad"><b>Заказ отменён</b>Его можно вернуть в работу.</div>';
+    if (o.question === 'open') alerts += `<div class="alert warn" id="qbox"><b>Флорист спрашивает</b>${qaThread(d.events.slice(-6))}
+      <div class="fld" style="margin:10px 0 8px"><label for="ans">Ваш ответ</label><textarea id="ans" rows="2" maxlength="300" placeholder="Например: да, замените на бордовые"></textarea></div>
+      <div class="chips" style="margin-bottom:10px">${['Да, можно', 'Нет, оставьте как в заказе', 'Сейчас позвоню'].map(t => `<button type="button" class="chip" data-quick="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+      <button class="btn pri" data-act="answer">Ответить флористу</button></div>`;
     const acts = [];
     if (o.status === 'new') acts.push(['send', 'Отправить флористу', 'pri']);
     if (o.unsent) acts.push(['send', 'Отправить изменения флористу', 'pri']);
@@ -569,15 +610,22 @@ pages.order = async (id, my) => {
         ${grp('Букет', kv('Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', esc(o.card)))}</div>
         <div class="card" id="payment"><div class="row between wrap"><h2 style="margin:0">Оплата</h2>${payBadge(o)}</div>
           <dl class="kv" style="margin-top:12px">${kv('Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}</dl>
-          ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div></div>
+          ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div>
+        ${o.status !== 'cancelled' ? contactCard(o) : ''}</div>
         <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
     view().onclick = e => {
+      const q = e.target.closest('[data-quick]'); if (q) { $('#ans').value = q.dataset.quick; $('#ans').focus(); return; }
       const b = e.target.closest('[data-act]'); if (!b) return;
       const a = b.dataset.act;
       if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
       else if (a === 'delivery' || a === 'done' || a === 'restore') call('/status', { status: a === 'restore' ? 'new' : a }, { delivery: 'Заказ передан в доставку', done: 'Заказ выполнен', restore: 'Заказ возвращён в работу' }[a], b);
       else if (a === 'edit') startEdit();
       else if (a === 'pay') payModal();
+      else if (a === 'answer') {
+        const text = $('#ans').value.trim();
+        if (!text) { $('#ans').focus(); return toast('Напишите ответ', 'bad'); }
+        $('#ans').value = ''; call('/answer', { text }, 'Ответ отправлен флористу', b).then(r => { if (!r && $('#ans')) $('#ans').value = text; });
+      }
       else if (a === 'cancel') modal({ title: 'Отменить заказ?', body: `<div class="fld"><label for="rs">Причина (необязательно)</label><input id="rs" type="text" maxlength="200" placeholder="Клиент передумал"></div>`,
         actions: [{ label: 'Не отменять' }, { label: 'Отменить заказ', cls: 'coral', onClick: async close => { await call('/status', { status: 'cancelled', reason: $('#rs').value.trim() }, 'Заказ отменён'); } }] });
     };
@@ -645,12 +693,13 @@ pages.assembly = async (_, my) => {
   const draw = () => {
     const todo = orders.filter(o => o.status === 'assembling'), done = orders.filter(o => o.status === 'ready');
     setCount('assembly', todo.length);
-    $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}` : 'Всё собрано');
+    const late = todo.filter(o => minsLeft(o) < 0).length;
+    $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}${late ? ` · опаздывают: ${late}` : ''}` : 'Всё собрано');
     $('#tabs').innerHTML = [['todo', `К сборке (${todo.length})`], ['done', `Собраны (${done.length})`]].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('');
     const list = tab === 'todo' ? todo : done;
     $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
       <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(o.items)}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
-      <div class="flags" style="margin-top:8px">${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
+      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
       : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
   };
   $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
@@ -669,6 +718,7 @@ pages.work = async (id, my) => {
     if (stale(my)) return;
     const key = `${nd.order.sent_rev}:${nd.order.status}`;
     if (lastKey && key !== lastKey) { ticks = [false, false, false, false]; if (nd.order.status === 'assembling') toast('Заказ изменили. Прочитайте обновление.', 'bad', 6000); }
+    if (d && d.order.question === 'open' && nd.order.question === 'answered') toast('Менеджер ответил на вопрос', 'good', 6000);
     lastKey = key;
     const j = JSON.stringify(nd); if (j === lastJson) return; lastJson = j; d = nd; draw();
   };
@@ -680,16 +730,29 @@ pages.work = async (id, my) => {
       <div class="row between" style="align-items:flex-end"><div><div class="big-time">${o.due_time}</div><div class="muted">${fmtDay(o.due_date)} · заказ №${o.number}</div></div>${statusBadge(o.status)}</div>
       <div class="flags" style="margin-top:10px"><span class="badge ${o.delivery === 'pickup' ? 'b-pickup' : 'b-delivery'}">${o.delivery === 'pickup' ? 'Самовывоз: заберут в студии' : 'Доставка курьером'}</span></div>
       ${unread ? `<div class="alert warn" style="margin-top:14px"><b>Заказ изменили. Прочитайте, что поменялось:</b>${diffHtml(d.unread_changes.flatMap(e => e.changes))}<button class="btn pri big" id="ack" style="margin-top:12px">Прочитал(а)</button></div>` : ''}
+      ${o.question !== 'none' ? `<div class="card qa-card" style="margin-top:14px"><h2>Вопрос менеджеру</h2>${qaThread(d.events)}${o.question === 'open' ? '<p class="muted small" style="margin-top:8px">Менеджер увидит вопрос на доске заказов. Ответ появится здесь.</p>' : ''}</div>` : ''}
       <div class="card" style="margin:14px 0">${kv('Состав', o.items, true)}${kv('Кому букет', o.recipient_name || o.name)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
-        ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}</div>
+        ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}
+        ${!ready ? '<button class="btn" id="ask" style="margin-top:6px">Вопрос менеджеру</button>' : ''}</div>
       ${ready ? `<div class="alert good"><b>Букет собран</b>Менеджер передаст его в доставку.</div><a class="btn big" href="#assembly">К списку</a>`
         : `<h2 style="margin:18px 0 10px">Проверка перед отправкой</h2>${CHECKS.map((c, i) => `<label class="chk ${ticks[i] ? 'on' : ''} ${unread ? 'off' : ''}"><input type="checkbox" data-i="${i}" ${ticks[i] ? 'checked' : ''} ${unread ? 'disabled' : ''}><span>${c}</span></label>`).join('')}
-        <button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''} style="margin-top:8px">Букет собран</button>
-        ${unread ? '<p class="small muted" style="margin-top:8px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? '<p class="small muted" style="margin-top:8px;text-align:center">Отметьте все пункты проверки</p>' : ''}`}</div>`;
+        <div class="sticky-cta"><button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''}>Букет собран</button>
+        ${unread ? '<p class="small muted" style="margin-top:6px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? `<p class="small muted" style="margin-top:6px;text-align:center">Отмечено ${ticks.filter(Boolean).length} из 4</p>` : ''}</div>`}</div>`;
     $$('[data-i]').forEach(c => c.onchange = () => { ticks[+c.dataset.i] = c.checked; draw(); });
     $('#ack')?.addEventListener('click', async e => {
       busy(e.currentTarget, true, 'Подтверждаем…'); S.busy = true;
       try { await api('POST', `/orders/${id}/ack`, { rev: o.sent_rev }); lastJson = ''; await load(); } catch (x) { toast(errMsg(x), 'bad'); lastJson = ''; load().catch(() => {}); } finally { S.busy = false; }
+    });
+    $('#ask')?.addEventListener('click', () => {
+      const PRESETS = ['Нет нужных цветов — чем заменить?', 'Уточните текст открытки', 'Уточните упаковку', 'Не успеваю ко времени'];
+      modal({ title: `Вопрос по заказу №${o.number}`, body: `<div class="chips" style="margin-bottom:10px">${PRESETS.map(t => `<button type="button" class="chip" data-pre="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+        <div class="fld"><label for="qtext">Вопрос</label><textarea id="qtext" rows="3" maxlength="300" placeholder="Что нужно уточнить?"></textarea></div><div class="errtxt" id="merr" role="alert"></div>`,
+        onOpen: root => { root.addEventListener('click', e => { const p = e.target.closest('[data-pre]'); if (p) { $('#qtext').value = p.dataset.pre; $('#qtext').focus(); } }); },
+        actions: [{ label: 'Отмена' }, { label: 'Отправить менеджеру', cls: 'pri', stay: true, onClick: async close => {
+          const text = $('#qtext').value.trim();
+          if (!text) { $('#merr').textContent = 'Напишите вопрос'; return false; }
+          try { await api('POST', `/orders/${id}/question`, { text }); close(); toast('Вопрос отправлен менеджеру', 'good'); lastJson = ''; await load(); }
+          catch (x) { $('#merr').textContent = errMsg(x); return false; } } }] });
     });
     $('#done')?.addEventListener('click', async e => {
       busy(e.currentTarget, true, 'Отправляем…'); S.busy = true;
@@ -756,7 +819,7 @@ pages.stock = async (_, my) => {
 /* ---------- журнал, команда, «ещё» ---------- */
 pages.log = async (_, my) => {
   const r = await api('GET', '/events'); if (stale(my)) return;
-  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
 };
 pages.team = async (_, my) => {
   const draw = async () => {

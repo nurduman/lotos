@@ -100,7 +100,7 @@ def events_view(events: list[dict], role: str) -> list[dict]:
             if not ch:
                 continue
             out.append({**e, "changes": ch})
-        elif e["kind"] in ("send", "ack", "complete"):
+        elif e["kind"] in ("send", "ack", "complete", "question", "answer"):
             out.append(e)
     return out
 
@@ -510,6 +510,34 @@ async def order_status(c: Ctx):
     await repo.set_order(c.s, o["id"], status=new, **extra)
     reason = str(c.body.get("reason") or "").strip()[:200]
     await repo.add_event(c.s, c.tid, o["id"], c.user, "status", f"Статус: {rules.STATUS_RU[o['status']]} → {rules.STATUS_RU[new]}" + (f". {reason}" if reason else ""))
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
+
+
+def _message(c: Ctx) -> str:
+    text = str(c.body.get("text") or "").strip()
+    if not text:
+        raise ApiError(422, "validation", "Напишите сообщение", {"text": "Напишите сообщение"})
+    if len(text) > 300:
+        raise ApiError(422, "validation", "Слишком длинно", {"text": "Максимум 300 символов"})
+    return text
+
+
+@route("POST", "/api/orders/{id}/question", roles=("florist",))
+async def order_question(c: Ctx):
+    """Флорист спрашивает менеджера прямо из заказа: «нет пионов — чем заменить?». Вопрос виден на доске."""
+    o = await _load(c, c.params["id"])
+    if not (o["sent_rev"] > 0 and o["status"] in ("assembling", "ready")):
+        raise ApiError(404, "not_found", "Заказ не найден или ещё не передан на сборку")
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "question", _message(c))
+    return {"ok": True}
+
+
+@route("POST", "/api/orders/{id}/answer", roles=MANAGER)
+async def order_answer(c: Ctx):
+    o = await _load(c, c.params["id"])
+    if o["question"] != "open":
+        raise ApiError(409, "no_question", "Открытого вопроса флориста нет")
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "answer", _message(c))
     return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
 
 

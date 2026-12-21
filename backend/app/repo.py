@@ -9,7 +9,11 @@ ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
-     AND e.kind = 'edit' AND e.rev > o.sent_rev AND ch->>'field' IN (""" + _FLORIST_SQL + """))::int AS florist_unsent"""
+     AND e.kind = 'edit' AND e.rev > o.sent_rev AND ch->>'field' IN (""" + _FLORIST_SQL + """))::int AS florist_unsent,
+  (SELECT CASE WHEN max(e.at) FILTER (WHERE e.kind = 'question') IS NULL THEN 'none'
+               WHEN max(e.at) FILTER (WHERE e.kind = 'question') > coalesce(max(e.at) FILTER (WHERE e.kind = 'answer'), '-infinity') THEN 'open'
+               ELSE 'answered' END
+     FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind IN ('question', 'answer')) AS question"""
 
 
 async def current_user(s, user_id):

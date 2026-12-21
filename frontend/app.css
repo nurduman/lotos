@@ -133,6 +133,15 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
 .gloss .kv{margin-top:8px;grid-template-columns:70px 1fr}
 .tipable{border-bottom:1px dashed var(--muted);cursor:help}
 .mob-me{font-size:var(--fs-sm);opacity:.85}
+/* вопросы флориста и ответы менеджера */
+.qa{border-left:3px solid var(--amber);padding:6px 0 6px 10px;margin-top:8px}
+.qa.answer{border-left-color:var(--ok)}
+.qa-h{font-size:var(--fs-xs);color:var(--muted);margin-bottom:2px}
+.qa-text{white-space:pre-wrap;margin-top:2px}
+.alert .qa-h{color:inherit;opacity:.8}
+.tl>li.question::after{border-color:var(--amber)} .tl>li.answer::after{border-color:var(--ok)}
+/* главная кнопка сборки — всегда под пальцем */
+.sticky-cta{position:sticky;bottom:0;padding:10px 0 calc(10px + env(safe-area-inset-bottom));background:linear-gradient(rgba(250,247,243,0),var(--bg) 30%);margin-top:4px;z-index:5}
 
 /* order page */
 .two{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px;align-items:start}
@@ -253,6 +262,7 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
   /* главная кнопка формы всегда под пальцем: прилипает над нижним меню */
   .form-actions{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));z-index:5;margin:8px -18px -18px;padding:12px 18px calc(12px);background:rgba(255,255,255,.96);border-top:1px solid var(--line);border-radius:0 0 var(--r) var(--r)}
   .form-actions .btn{flex:1 1 100%}
+  .sticky-cta{bottom:calc(62px + env(safe-area-inset-bottom));padding-bottom:10px}
   .seg{display:flex} .seg button{flex:1}
   /* таблицы ведомости и P&L превращаются в карточки */
   .tbl.resp thead{display:none}
