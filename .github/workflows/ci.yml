@@ -1,0 +1,68 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PGHOST: /tmp/pg
+  PGPORT: "54329"
+  PGUSER: postgres
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Зависимости (точные версии с хешами)
+        run: |
+          pip install --require-hashes -r backend/requirements.txt
+          pip install -r backend/requirements-dev.txt pip-audit
+      - name: PostgreSQL 16
+        run: |
+          sudo apt-get install -y -q postgresql-16 >/dev/null
+          bash scripts/ci_pg.sh
+      - name: pytest (psql-драйвер)
+        working-directory: backend
+        run: python -m pytest -q
+      - name: pytest (SQLAlchemy + asyncpg, как в продакшене)
+        working-directory: backend
+        env: { TEST_DRIVER: asyncpg }
+        run: python -m pytest -q
+      - name: Продакшен-путь — bootstrap, Alembic, FastAPI, smoke
+        working-directory: backend
+        env:
+          MIGRATE_DATABASE_URL: postgresql://crm_owner@127.0.0.1:54329/crm_ci
+          APP_DB_PASSWORD: ci-app-password
+          JWT_SECRET: ci-only-secret-not-used-anywhere-else
+          DEMO_MODE: "true"
+          PORT: "8000"
+        run: |
+          psql -d postgres -c "CREATE DATABASE crm_ci OWNER crm_owner"
+          python bootstrap.py | tee /tmp/bootstrap.log
+          grep -q 'роль crm_app готова' /tmp/bootstrap.log
+          alembic upgrade head
+          uvicorn app.main:app --port 8000 > /tmp/app.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf localhost:8000/api/health >/dev/null && break; sleep 0.5; done
+          python ../scripts/smoke.py http://127.0.0.1:8000 || (cat /tmp/app.log; exit 1)
+      - name: pip-audit (известные уязвимости)
+        run: pip-audit --strict -r backend/requirements.txt --disable-pip
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка образа
+        run: docker build -t lotos-crm:ci .

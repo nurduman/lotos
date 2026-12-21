@@ -12,7 +12,7 @@ import subprocess
 from app.db import Database, Session
 from app.errors import Conflict, DbUnavailable
 
-PSQL = "/usr/lib/postgresql/16/bin/psql"
+PSQL = os.environ.get("PSQL_BIN", "/usr/lib/postgresql/16/bin/psql")
 END = "<<END-OF-RESULT>>"
 
 
@@ -81,7 +81,9 @@ class _PsqlSession(Session):
 
 
 class PsqlDatabase(Database):
-    def __init__(self, user="crm_app", dbname="crm_test", host="/tmp/pg", port=54329, pool=4):
+    def __init__(self, user="crm_app", dbname="crm_test", host=None, port=None, pool=4):
+        host = host or os.environ.get("PGHOST", "/tmp/pg")
+        port = port or int(os.environ.get("PGPORT", "54329"))
         self.args = (user, dbname, host, port)
         self.free: asyncio.Queue = asyncio.Queue()
         self.size = pool
