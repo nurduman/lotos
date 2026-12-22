@@ -349,3 +349,13 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
 .warn-t{color:var(--amber);font-weight:600}
 @media (max-width:900px){.ofocus{grid-template-columns:1fr 1fr}.osect-pair{grid-template-columns:1fr}}
 @media (max-width:600px){.osect .kv{grid-template-columns:1fr;gap:2px}.osect .kv dd{margin-bottom:8px}}
+/* Профили и «Скоро праздники» */
+.rems .rem{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line2)}
+.rems .rem:first-of-type{margin-top:10px}
+.rems .rem.due{background:var(--amberbg);border-radius:var(--r-sm);padding:12px;border-top:0;margin-top:8px}
+#rem .rems{margin-bottom:14px}
+.rem-more{margin:-6px 0 12px}
+.date-form{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;align-items:start;margin-top:14px;border-top:1px solid var(--line2);padding-top:14px}
+.date-form .chk-inline,.date-form>button{grid-column:1/-1;justify-self:start}
+.date-form>button{margin-top:8px}
+@media (max-width:600px){.date-form{grid-template-columns:1fr}}

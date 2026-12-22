@@ -9,7 +9,7 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'stock', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
@@ -46,6 +46,8 @@ const TZ = 'Asia/Almaty';
 const fmtPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 11 ? `+${d[0]} ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7, 9)} ${d.slice(9)}` : p || ''; };
 const money = n => `${Number(n || 0).toLocaleString('ru-RU')} ₸`;
 function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+const plural = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
+const fmtDate = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 function fmtDay(iso, today = S.today) {
   if (!iso) return '';
   if (iso === today) return 'Сегодня';
@@ -619,7 +621,7 @@ function orderCard(o, withDay) {
 }
 pages.board = async (_, my) => {
   const f = S.board;
-  view().innerHTML = `<div id="head"></div>
+  view().innerHTML = `<div id="head"></div><div id="rem"></div>
     <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
       <input class="search" type="search" id="q" placeholder="Поиск: заказчик, получатель, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
       <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${chans().map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -649,6 +651,7 @@ pages.board = async (_, my) => {
   $('#chg').onchange = e => { f.changed = e.target.checked; e.target.parentElement.classList.toggle('on', f.changed); load().catch(showErr); };
   const showErr = e => { $('#list').innerHTML = `<div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div>`; $('#retry').onclick = () => { $('#list').innerHTML = skeleton(3); load().catch(showErr); }; };
   S.pollFn = load; startPoll(load, 10000);
+  remindersBox($('#rem'), { compact: true }); // не ждём: доска важнее
   await load();
 };
 
@@ -815,8 +818,8 @@ pages.order = async (id, my) => {
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
       ${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
-        <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
-        ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
+        <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">профиль и история</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
+        ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', `${esc(o.recipient_name)}${o.recipient_id ? ` · <a href="#recipient/${o.recipient_id}">профиль</a>` : ''}`) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
         ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
         ${osect('bouquet', 'Букет', (o.lines?.length ? kv('Со склада', `<ul class="lines-list">${o.lines.map(x => `<li><span>${esc(x.name)} × ${x.qty} ${esc(x.unit)}</span><span class="muted">${x.price ? money(x.price * x.qty) : ''}</span></li>`).join('')}</ul><div class="muted small">По ценам склада: ${money(o.lines_total)}${o.stock_done ? ' · списано со склада' : ' · спишется, когда букет соберут'}</div>`) : '') + kv(o.lines?.length ? 'Описание' : 'Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', o.card ? `<span class="card-text">${esc(o.card)}</span>` : ''))}</div>
         <div class="card osect" id="payment"><div class="row between wrap"><h2 style="margin:0"><span class="sn" aria-hidden="true">5</span>Оплата</h2>${payBadge(o)}</div>
@@ -981,26 +984,114 @@ pages.work = async (id, my) => {
 
 /* ---------- клиенты ---------- */
 pages.clients = async (_, my) => {
-  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
+  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div id="rem" style="margin-bottom:14px"></div><div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
   const load = async () => {
     const q = $('#q').value.trim(); const r = await api('GET', '/clients' + (q ? '?q=' + encodeURIComponent(q) : '')); if (stale(my)) return;
     $('#list').innerHTML = r.clients.length ? `<div class="card" style="padding:4px 18px">${r.clients.map(c => `<a class="list-row" href="#client/${c.id}" style="color:inherit"><div class="grow"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))}${c.last_order ? ` · последний заказ ${fmtDay(c.last_order)}` : ''}</div></div><div style="text-align:right"><b>${c.orders_count} зак.</b><div class="muted small">${money(c.total)}</div></div></a>`).join('')}</div>`
       : `<div class="card empty"><b>${q ? 'Никого не нашли' : 'Клиентов пока нет'}</b>Клиенты появляются автоматически при создании заказа.</div>`;
   };
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(e => toast(errMsg(e), 'bad')), 300); };
+  remindersBox($('#rem'));
   await load();
 };
+/* Повтор заказа: всё, кроме даты, времени и оплаты; можно подменить получателя или дату */
+const prefillOf = (o, extra = {}) => ({ name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery,
+  addr: o.addr, addr_parts: o.addr_parts, items: o.items, lines: o.lines, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel, ...extra });
+const daysText = n => (n === 0 ? 'сегодня' : n === 1 ? 'завтра' : `через ${n} ${plural(n, 'день', 'дня', 'дней')}`);
+const dateTitle = x => `${x.title}${x.recipient_name && !x.title.toLowerCase().includes(x.recipient_name.toLowerCase()) ? ` · ${x.recipient_name}` : ''}${x.age ? ` · ${x.age} ${plural(x.age, 'год', 'года', 'лет')}` : ''}`;
+/* «Скоро праздники»: даты заказчиков на 2 недели вперёд. Пора связаться — подсвечено; «Связались» убирает до следующего года */
+async function remindersBox(box, { compact = false } = {}) {
+  let r; try { r = await api('GET', '/reminders', undefined, { retry: false }); } catch { box.innerHTML = ''; return; }
+  if (!box.isConnected) return;
+  const items = r.items, due = items.filter(x => x.due), shown = compact ? due : items;
+  if (!items.length) { box.innerHTML = compact ? '' : '<div class="card empty"><b>В ближайшие две недели праздников нет</b>Добавляйте дни рождения и годовщины в профиль клиента — здесь появится напоминание.</div>'; return; }
+  const row = x => `<div class="rem ${x.due ? 'due' : ''}" data-rid="${x.id}"><div class="grow"><b>${esc(daysText(x.days_left))} · ${esc(dateTitle(x))}</b>
+      <div class="muted small">Заказчик: <a href="#client/${x.client_id}">${esc(x.client_name)}</a> · ${phoneLink(x.client_phone)} · ${esc(fmtDay(x.next))}</div></div>
+    <div class="row wrap"><button class="btn sm pri" data-rnew="${x.id}">Новый заказ</button><a class="btn sm" href="${esc(waLink(x.client_phone, `Здравствуйте, ${x.client_name.split(' ')[0]}! ${fmtDay(x.next)} — ${x.title.toLowerCase()}${x.recipient_name ? ` (${x.recipient_name})` : ''}. Подготовить букет${x.last_order_id ? ', как в прошлый раз' : ''}? Доставим к нужному времени.`))}" target="_blank" rel="noopener">WhatsApp</a><button class="btn sm ghost" data-rdone="${x.id}">Связались</button></div></div>`;
+  box.innerHTML = shown.length || compact === false ? `<div class="card rems"><div class="row between wrap"><h2 style="margin:0">Скоро праздники</h2>${compact && items.length > shown.length ? `<a class="small" href="#clients">ещё ${items.length - shown.length} в ближайшие ${r.days} дней</a>` : ''}</div>${shown.map(row).join('')}</div>`
+    : `<p class="small muted rem-more">Скоро праздники: ${items.length} в ближайшие ${r.days} дней — <a href="#clients">посмотреть</a></p>`;
+  box.onclick = async e => {
+    const n = e.target.closest('[data-rnew]'), d = e.target.closest('[data-rdone]');
+    if (n) {
+      const x = items.find(i => i.id === n.dataset.rnew); busy(n, true);
+      try {
+        const o = x.last_order_id ? (await api('GET', '/orders/' + x.last_order_id)).order : null;
+        S.prefill = o ? prefillOf(o, { price: '' }) : { name: x.client_name, phone: fmtPhone(x.client_phone), recipient_name: x.recipient_name, recipient_phone: fmtPhone(x.recipient_phone) };
+        S.prefill.due_date = x.next; go('new');
+      } catch (err) { busy(n, false); toast(errMsg(err), 'bad'); }
+    }
+    if (d) { busy(d, true); try { await api('POST', `/reminders/${d.dataset.rdone}/done`, {}); toast('Отмечено: до следующего года не напомним', 'good'); remindersBox(box, { compact }); } catch (err) { busy(d, false); toast(errMsg(err), 'bad'); } }
+  };
+}
+/* Важные даты в профиле: список и добавление (день и месяц обязательны, год — чтобы показать «исполняется N лет») */
+function datesCard(dates, recipients, { clientId, recipientId = null }) {
+  return `<div class="card" id="dates"><h2>Важные даты</h2>${dates.length ? dates.map(x => `<div class="list-row"><div class="grow"><b>${esc(x.title)}</b>${x.recipient_name && !recipientId ? ` <span class="muted">· ${esc(x.recipient_name)}</span>` : ''}<div class="muted small">${String(x.day).padStart(2, '0')}.${String(x.month).padStart(2, '0')}${x.year ? '.' + x.year : ''} · ${esc(daysText(x.days_left))}${x.due ? ' · <b class="warn-t">пора связаться</b>' : ''}</div></div><button class="btn sm ghost" data-ddel="${x.id}" aria-label="Удалить дату: ${esc(x.title)}">×</button></div>`).join('') : '<p class="muted small">Дней рождения и годовщин пока нет. За 3 дня до даты напоминание появится на доске заказов.</p>'}
+    <form id="datef" class="date-form" novalidate><div class="fld" data-fld="title"><label for="dt-title">Что за дата</label><input id="dt-title" type="text" maxlength="80" placeholder="День рождения мамы" list="date-titles"></div>
+      <div class="fld" data-fld="date"><label for="dt-date">Дата</label><input id="dt-date" type="date"><div class="hint">Год можно не знать — поставьте любой</div></div>
+      ${!recipientId && recipients.length ? `<div class="fld"><label for="dt-rec">Для кого</label><select id="dt-rec"><option value="">Сам заказчик</option>${recipients.map(r => `<option value="${r.id}">${esc(r.name || fmtPhone(r.phone))}</option>`).join('')}</select></div>` : ''}
+      <label class="chk-inline"><input type="checkbox" id="dt-noyear"> Год неизвестен</label>
+      <button class="btn" type="submit">+ Добавить дату</button></form>
+    <datalist id="date-titles">${['День рождения', 'День рождения мамы', 'Годовщина свадьбы', 'День рождения жены', 'День рождения мужа', '8 Марта'].map(t => `<option value="${t}">`).join('')}</datalist></div>`;
+}
+function bindDates(root, clientId, recipientId, reload) {
+  const f = $('#datef', root); if (!f) return;
+  f.onsubmit = async e => {
+    e.preventDefault(); fieldErrors(f, {});
+    const v = $('#dt-date', f).value, btn = $('button[type=submit]', f);
+    const body = { title: $('#dt-title', f).value.trim(), date: v && $('#dt-noyear', f).checked ? v.slice(5) : v, recipient_id: recipientId || $('#dt-rec', f)?.value || null };
+    busy(btn, true);
+    try { await api('POST', `/clients/${clientId}/dates`, body); toast('Дата добавлена', 'good'); await reload(); }
+    catch (x) { busy(btn, false); if (x.fields && Object.keys(x.fields).length) fieldErrors(f, x.fields); else toast(errMsg(x), 'bad'); }
+  };
+  $('#dates', root).addEventListener('click', async e => { // карточка пересоздаётся при каждой перерисовке — обработчик не копится
+    const b = e.target.closest('[data-ddel]'); if (!b) return;
+    busy(b, true); try { await api('DELETE', `/clients/${clientId}/dates/${b.dataset.ddel}`); toast('Дата удалена'); await reload(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
+  });
+}
+const orderRows = orders => orders.length ? orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(itemsText(o))}${o.recipient_name ? ' · для ' + esc(o.recipient_name) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>';
 pages.client = async (id, my) => {
-  const r = await api('GET', '/clients/' + id); if (stale(my)) return;
-  const c = r.client;
-  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery, addr: o.addr, addr_parts: o.addr_parts, items: o.items, lines: o.lines, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
-  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), esc(fmtPhone(c.phone)), `<button class="btn pri" id="again">Новый заказ</button>`)}
-    <div class="two"><div class="card"><h2>История заказов (${r.orders.length})</h2>${r.orders.length ? r.orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(itemsText(o))}${o.pack ? ' · ' + esc(o.pack) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>'}</div>
-      <div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" maxlength="500" placeholder="Любит пионы, не любит гипсофилу…">${esc(c.note)}</textarea></div>
-        <div class="fld"><label for="bd">День рождения</label><input id="bd" type="date" value="${esc(c.birthday || '')}"></div><button class="btn pri" id="saveC">Сохранить</button></div></div>`;
-  view().onclick = e => { const b = e.target.closest('[data-rep]'); if (b) repeat(r.orders.find(o => o.id === b.dataset.rep)); };
-  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), delivery: o.delivery, addr: o.addr, addr_parts: o.addr_parts, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
-  $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value, birthday: $('#bd').value || null }); toast('Сохранено', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
+  const load = async () => {
+    const r = await api('GET', `/clients/${id}/profile`); if (stale(my)) return;
+    const c = r.client, st = r.stats, first = c.name.split(' ')[0];
+    view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), `${phoneLink(c.phone)}${st.first_order ? ` · клиент с ${esc(fmtDate(st.first_order))}` : ''}`, `<button class="btn pri" id="again">Новый заказ</button><a class="btn" href="${esc(waLink(c.phone, `Здравствуйте, ${first}!`))}" target="_blank" rel="noopener">WhatsApp</a>`)}
+      <div class="kpis">${kpi('Заказов', st.orders_count, st.cancelled ? `ещё отменено: ${st.cancelled}` : st.last_order ? `последний ${fmtDay(st.last_order).toLowerCase()}` : '')}${kpi('Сумма заказов', money(st.total), st.top_channel ? `чаще через ${esc(st.top_channel)}` : '')}${kpi('Средний чек', money(st.avg_check), st.every_days ? `заказывает примерно раз в ${st.every_days} ${plural(st.every_days, 'день', 'дня', 'дней')}` : '')}${kpi('Не оплачено', money(st.unpaid), st.unpaid ? 'по всем заказам' : 'долгов нет', st.unpaid ? 'bad' : 'good')}</div>
+      <div class="two"><div class="stack">
+        <div class="card" id="recs"><h2>Кому дарит</h2>${r.recipients.length ? r.recipients.map(x => `<div class="list-row"><a class="grow" href="#recipient/${x.id}" style="color:inherit"><b>${esc(x.name || 'Без имени')}</b><div class="muted small">${esc(fmtPhone(x.phone) || 'без телефона')} · ${x.orders_count} ${plural(x.orders_count, 'заказ', 'заказа', 'заказов')}${x.last_order ? ` · последний ${esc(fmtDay(x.last_order).toLowerCase())}` : ''}${x.note ? ` · ${esc(x.note.slice(0, 60))}` : ''}</div></a><button class="btn sm" data-forrec="${x.id}" aria-label="Новый заказ для ${esc(x.name || fmtPhone(x.phone))}">Новый заказ</button></div>`).join('') : '<p class="muted small">Заказывает для себя. Получатели появятся сами, когда в заказе указан другой человек.</p>'}</div>
+        ${datesCard(r.dates, r.recipients, { clientId: c.id })}
+        <div class="card"><h2>Адреса доставки</h2>${r.addresses.length ? r.addresses.map((a, i) => `<div class="list-row"><div class="grow"><b>${esc(a.addr)}</b><div class="muted small">${a.recipient_name ? esc(a.recipient_name) + ' · ' : ''}${a.cnt} ${plural(a.cnt, 'раз', 'раза', 'раз')} · последний ${esc(fmtDay(a.last).toLowerCase())}</div></div><button class="btn sm" data-addr="${i}">Заказ сюда</button></div>`).join('') : '<p class="muted small">Доставок ещё не было.</p>'}</div>
+        <div class="card"><h2>История заказов (${r.orders.length})</h2>${orderRows(r.orders)}</div></div>
+      <div class="stack"><div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" rows="4" maxlength="500" placeholder="Любит пионы, не любит гипсофилу. Звонить после 12:00">${esc(c.note)}</textarea><div class="hint">Видят менеджеры и директор, флорист — нет</div></div><button class="btn pri" id="saveC">Сохранить заметку</button></div>
+        <div class="card"><h2>Чаще всего берёт</h2>${r.favorites.length ? `<ul class="lines-list">${r.favorites.map(x => `<li><span>${esc(x.name)}</span><span class="muted">${x.orders} ${plural(x.orders, 'заказ', 'заказа', 'заказов')} · ${x.qty} шт</span></li>`).join('')}</ul>` : '<p class="muted small">Появится, когда в заказах будут цветы со склада.</p>'}</div></div></div>`;
+    const last = r.orders.find(o => o.status !== 'cancelled') || r.orders[0];
+    view().onclick = e => {
+      const rp = e.target.closest('[data-rep]'); if (rp) { S.prefill = prefillOf(r.orders.find(o => o.id === rp.dataset.rep)); go('new'); return; }
+      const fr = e.target.closest('[data-forrec]');
+      if (fr) { const x = r.recipients.find(i => i.id === fr.dataset.forrec), lo = r.orders.find(o => o.recipient_id === x.id); S.prefill = lo ? prefillOf(lo, { price: '' }) : { name: c.name, phone: fmtPhone(c.phone), recipient_name: x.name, recipient_phone: fmtPhone(x.phone) }; go('new'); return; }
+      const ad = e.target.closest('[data-addr]');
+      if (ad) { const a = r.addresses[+ad.dataset.addr]; S.prefill = { name: c.name, phone: fmtPhone(c.phone), delivery: 'delivery', addr: a.addr, addr_parts: a.addr_parts, channel: last?.channel }; go('new'); }
+    };
+    $('#again').onclick = () => { S.prefill = last ? { name: last.name, phone: fmtPhone(last.phone), delivery: last.delivery, addr: last.addr, addr_parts: last.addr_parts, channel: last.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
+    $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value }); toast('Заметка сохранена', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
+    bindDates(view(), c.id, null, load);
+  };
+  await load();
+};
+pages.recipient = async (id, my) => {
+  const load = async () => {
+    const r = await api('GET', '/recipients/' + id); if (stale(my)) return;
+    const x = r.recipient;
+    view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#client/${x.client_id}">← ${esc(x.client_name)}</a></p>${pageHead(esc(x.name || fmtPhone(x.phone)), `${x.phone ? phoneLink(x.phone) + ' · ' : ''}получатель букетов от <a href="#client/${x.client_id}">${esc(x.client_name)}</a>`, '<button class="btn pri" id="again">Новый заказ для получателя</button>')}
+      <div class="kpis small3">${kpi('Букетов', x.orders_count)}${kpi('На сумму', money(x.total))}${kpi('Последний', x.last_order ? esc(fmtDay(x.last_order)) : '—')}</div>
+      <div class="two"><div class="stack"><div class="card"><h2>Заказы</h2>${orderRows(r.orders)}</div></div>
+        <div class="stack"><div class="card"><h2>О получателе</h2><div class="fld"><label for="rname">Имя</label><input id="rname" type="text" maxlength="120" value="${esc(x.name)}"></div>
+          <div class="fld" data-fld="note"><label for="rnote">Заметка</label><textarea id="rnote" rows="3" maxlength="500" placeholder="Любит белые цветы, аллергия на лилии, домофон не работает">${esc(x.note)}</textarea></div><button class="btn pri" id="saveR">Сохранить</button></div>
+          ${datesCard(r.dates, [], { clientId: x.client_id, recipientId: x.id })}</div></div>`;
+    view().onclick = e => { const rp = e.target.closest('[data-rep]'); if (rp) { S.prefill = prefillOf(r.orders.find(o => o.id === rp.dataset.rep)); go('new'); } };
+    $('#again').onclick = () => { const o = r.orders.find(i => i.status !== 'cancelled'); S.prefill = o ? prefillOf(o, { price: '' }) : { name: x.client_name, phone: fmtPhone(x.client_phone), recipient_name: x.name, recipient_phone: fmtPhone(x.phone) }; go('new'); };
+    $('#saveR').onclick = async e => { const b = e.currentTarget; busy(b, true); try { await api('PATCH', '/recipients/' + id, { name: $('#rname').value, note: $('#rnote').value }); toast('Сохранено', 'good'); } catch (err) { if (err.fields) fieldErrors(view(), err.fields); toast(errMsg(err), 'bad'); } finally { busy(b, false); } };
+    bindDates(view(), x.client_id, x.id, load);
+  };
+  await load();
 };
 
 /* ---------- склад ---------- */

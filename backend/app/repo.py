@@ -214,7 +214,7 @@ async def client_stats(s, cid):
         "SELECT count(*)::int AS orders_count, coalesce(sum(price), 0)::bigint AS total, "
         "coalesce(round(avg(price)), 0)::bigint AS avg_check, min(due_date) AS first_order, max(due_date) AS last_order, "
         "coalesce(sum(greatest(price - paid, 0)), 0)::bigint AS unpaid, "
-        "CASE WHEN count(DISTINCT due_date) > 1 THEN round((max(due_date) - min(due_date))::numeric / (count(DISTINCT due_date) - 1))::int END AS every_days, "
+        "CASE WHEN count(DISTINCT due_date) > 2 THEN round((max(due_date) - min(due_date))::numeric / (count(DISTINCT due_date) - 1))::int END AS every_days, "
         "(SELECT count(*) FROM orders x WHERE x.client_id = CAST(:c AS uuid) AND x.status = 'cancelled')::int AS cancelled, "
         "(SELECT channel FROM orders x WHERE x.client_id = CAST(:c AS uuid) AND x.status <> 'cancelled' GROUP BY channel ORDER BY count(*) DESC, max(x.due_date) DESC LIMIT 1) AS top_channel "
         "FROM orders WHERE client_id = CAST(:c AS uuid) AND status <> 'cancelled'", {"c": cid})
