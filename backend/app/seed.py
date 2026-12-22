@@ -2,7 +2,7 @@
 import asyncio
 import random
 import secrets
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import repo
 from .domain import rules
@@ -10,6 +10,18 @@ from .config import Settings
 from .security import hash_password
 
 DEMO_STUDIO = "Демо-студия «Лотос»"
+
+
+async def _event(s, tid, oid, user, kind, text, day, hhmm, changes=None, rev=None):
+    """Событие демо-истории. Для прошлых заказов — в день заказа, чтобы лента и журнал выглядели как настоящие."""
+    if day >= (datetime.now(timezone.utc) + timedelta(hours=5)).date():
+        return await repo.add_event(s, tid, oid, user, kind, text, changes, rev)
+    await s.run(
+        "INSERT INTO order_events (tenant_id, order_id, actor_id, actor_name, kind, rev, text, changes, at) "
+        "VALUES (CAST(:t AS uuid), CAST(:o AS uuid), CAST(:a AS uuid), :an, :k, CAST(:r AS text)::int, :x, CAST(:c AS text)::jsonb, "
+        "CAST(:at AS text)::timestamptz)",
+        {"t": tid, "o": oid, "a": user["id"], "an": user["name"], "k": kind, "r": rev, "x": text, "c": changes or [],
+         "at": f"{(day - timedelta(days=1)).isoformat() if kind == 'created' else day.isoformat()} {hhmm}:00+05"})
 
 
 async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, channel, price, pay="Оплачено", pack="", card="", comment="",
@@ -28,21 +40,21 @@ async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, chan
     cid = await repo.upsert_client(s, tid, clean["name"], clean["phone"])
     clean["recipient_id"] = await repo.upsert_recipient(s, tid, cid, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
     oid = await repo.insert_order(s, tid, mgr, clean, cid)
-    await repo.add_event(s, tid, oid, mgr, "created", f"Заказ создан ({channel})", rev=1)
+    await _event(s, tid, oid, mgr, "created", f"Заказ создан ({channel})", day, "18:00", rev=1)
     rev = 1
     for old_field, was, now in (edits or []):
         rev = await repo.update_order_fields(s, oid, {old_field: now}, None)
         label = {"due_time": "Время", "pack": "Упаковка"}[old_field]
-        await repo.add_event(s, tid, oid, mgr, "edit", label, changes=[{"field": old_field, "label": label, "was": was, "now": now}], rev=rev)
+        await _event(s, tid, oid, mgr, "edit", label, day, "08:30", changes=[{"field": old_field, "label": label, "was": was, "now": now}], rev=rev)
     if sent:
         await repo.set_order(s, oid, status="assembling", sent_rev=rev)
-        await repo.add_event(s, tid, oid, mgr, "send", "Отправлен флористу", rev=rev)
+        await _event(s, tid, oid, mgr, "send", "Отправлен флористу", day, "09:00", rev=rev)
         if acked:
             await repo.set_order(s, oid, ack_rev=rev)
-            await repo.add_event(s, tid, oid, flor, "ack", "Флорист прочитал", rev=rev)
+            await _event(s, tid, oid, flor, "ack", "Флорист прочитал", day, "09:05", rev=rev)
     if status in ("ready", "delivery", "done"):
         await repo.set_order(s, oid, status=status)
-        await repo.add_event(s, tid, oid, flor, "complete", "Букет собран (проверка 4 из 4)", rev=rev)
+        await _event(s, tid, oid, flor, "complete", "Букет собран (проверка 3 из 3)", day, "11:00", rev=rev)
     return oid
 
 
@@ -201,4 +213,6 @@ async def ensure_demo(s, settings: Settings, today: date) -> str:
     f = await repo.add_user(s, tid, "demo.florist@example.kz", "Мадина (флорист)", "florist", pw)
     await seed_demo(s, tid, mgr, {"id": f["id"], "name": "Мадина (флорист)"}, today)
     await ensure_director(s, tid, today)
+    # демо-история уже «прочитана»: в уведомлениях новым будет только то, что сделают тестировщики
+    await s.run("UPDATE users SET notif_seen_at = now()")
     return tid
