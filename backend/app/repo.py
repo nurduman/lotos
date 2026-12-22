@@ -5,7 +5,7 @@ _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # конст
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
-  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
@@ -99,16 +99,16 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts, recipient_id) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb, CAST(:rid AS text)::uuid) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
          "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id"),
-         "ap": f.get("addr_parts", {})})
+         "ap": f.get("addr_parts", {}), "rid": f.get("recipient_id")})
     return row["id"]
 
 
@@ -116,7 +116,7 @@ async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
             "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
-            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb"}
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb", "recipient_id": "uuid"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
@@ -163,6 +163,112 @@ async def client_orders(s, cid):
 async def update_client(s, cid, note, birthday):
     return await s.one("UPDATE clients SET note = :n, birthday = CAST(:b AS text)::date WHERE id = CAST(:i AS uuid) RETURNING id, name, phone, note, birthday",
                        {"i": cid, "n": note, "b": birthday})
+
+
+# ---------- профили: получатели, даты, аналитика ----------
+async def upsert_recipient(s, tid, client_id, name, phone):
+    """Получатель заказчика: по телефону, а без телефона — по имени. Имя обновляется, если пришло новое."""
+    if not client_id or not (name or phone):
+        return None
+    if phone:
+        row = await s.one(
+            "INSERT INTO recipients (tenant_id, client_id, name, phone) VALUES (CAST(:t AS uuid), CAST(:c AS uuid), :n, :p) "
+            "ON CONFLICT (tenant_id, client_id, phone) WHERE phone <> '' DO UPDATE "
+            "SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE recipients.name END RETURNING id",
+            {"t": tid, "c": client_id, "n": name, "p": phone})
+    else:
+        row = await s.one(
+            "INSERT INTO recipients (tenant_id, client_id, name, phone) VALUES (CAST(:t AS uuid), CAST(:c AS uuid), :n, '') "
+            "ON CONFLICT (tenant_id, client_id, lower(name)) WHERE phone = '' DO UPDATE SET name = recipients.name RETURNING id",
+            {"t": tid, "c": client_id, "n": name})
+    return row["id"]
+
+
+_REC_STATS = ("(SELECT count(*) FROM orders o WHERE o.tenant_id = r.tenant_id AND o.recipient_id = r.id AND o.status <> 'cancelled')::int AS orders_count, "
+              "(SELECT coalesce(sum(o.price), 0) FROM orders o WHERE o.tenant_id = r.tenant_id AND o.recipient_id = r.id AND o.status <> 'cancelled')::bigint AS total, "
+              "(SELECT max(o.due_date) FROM orders o WHERE o.tenant_id = r.tenant_id AND o.recipient_id = r.id AND o.status <> 'cancelled') AS last_order")
+
+
+async def list_recipients(s, client_id):
+    return await s.fetch(f"SELECT r.id, r.client_id, r.name, r.phone, r.note, {_REC_STATS} FROM recipients r "
+                         "WHERE r.client_id = CAST(:c AS uuid) ORDER BY last_order DESC NULLS LAST, r.name", {"c": client_id})
+
+
+async def get_recipient(s, rid):
+    return await s.one(f"SELECT r.id, r.client_id, r.name, r.phone, r.note, {_REC_STATS}, c.name AS client_name, c.phone AS client_phone "
+                       "FROM recipients r JOIN clients c ON c.tenant_id = r.tenant_id AND c.id = r.client_id WHERE r.id = CAST(:i AS uuid)", {"i": rid})
+
+
+async def recipient_orders(s, rid):
+    return await s.fetch(f"SELECT {ORDER_COLS} FROM orders o WHERE o.recipient_id = CAST(:i AS uuid) ORDER BY o.due_date DESC, o.due_time DESC LIMIT 100", {"i": rid})
+
+
+async def update_recipient(s, rid, name, note):
+    return await s.one("UPDATE recipients SET name = :n, note = :x WHERE id = CAST(:i AS uuid) RETURNING id, client_id, name, phone, note",
+                       {"i": rid, "n": name, "x": note})
+
+
+async def client_stats(s, cid):
+    """Аналитика заказчика: только заказы, которые не отменены. Деньги — целые тенге (bigint)."""
+    return await s.one(
+        "SELECT count(*)::int AS orders_count, coalesce(sum(price), 0)::bigint AS total, "
+        "coalesce(round(avg(price)), 0)::bigint AS avg_check, min(due_date) AS first_order, max(due_date) AS last_order, "
+        "coalesce(sum(greatest(price - paid, 0)), 0)::bigint AS unpaid, "
+        "CASE WHEN count(DISTINCT due_date) > 1 THEN round((max(due_date) - min(due_date))::numeric / (count(DISTINCT due_date) - 1))::int END AS every_days, "
+        "(SELECT count(*) FROM orders x WHERE x.client_id = CAST(:c AS uuid) AND x.status = 'cancelled')::int AS cancelled, "
+        "(SELECT channel FROM orders x WHERE x.client_id = CAST(:c AS uuid) AND x.status <> 'cancelled' GROUP BY channel ORDER BY count(*) DESC, max(x.due_date) DESC LIMIT 1) AS top_channel "
+        "FROM orders WHERE client_id = CAST(:c AS uuid) AND status <> 'cancelled'", {"c": cid})
+
+
+async def client_favorites(s, cid, limit=5):
+    """Что заказчик берёт чаще всего: позиции со склада из прошлых заказов."""
+    return await s.fetch(
+        "SELECT l->>'name' AS name, sum((l->>'qty')::int)::int AS qty, count(DISTINCT o.id)::int AS orders FROM orders o, jsonb_array_elements(o.lines) l "
+        "WHERE o.client_id = CAST(:c AS uuid) AND o.status <> 'cancelled' GROUP BY l->>'name' ORDER BY orders DESC, qty DESC LIMIT CAST(:n AS text)::int",
+        {"c": cid, "n": limit})
+
+
+async def client_addresses(s, cid, limit=10):
+    return await s.fetch(
+        "SELECT addr, addr_parts, recipient_name, cnt, last FROM (SELECT DISTINCT ON (lower(o.addr)) o.addr, o.addr_parts, o.recipient_name, "
+        " count(*) OVER (PARTITION BY lower(o.addr))::int AS cnt, max(o.due_date) OVER (PARTITION BY lower(o.addr)) AS last "
+        " FROM orders o WHERE o.client_id = CAST(:c AS uuid) AND o.delivery = 'delivery' AND o.addr <> '' AND o.status <> 'cancelled' "
+        " ORDER BY lower(o.addr), o.due_date DESC) a ORDER BY last DESC LIMIT CAST(:n AS text)::int", {"c": cid, "n": limit})
+
+
+DATE_COLS = ("d.id, d.client_id, d.recipient_id, d.title, d.month, d.day, d.year, d.remind_days, d.done_year, "
+             "coalesce(r.name, '') AS recipient_name")
+
+
+async def list_dates(s, cid):
+    return await s.fetch(f"SELECT {DATE_COLS} FROM client_dates d LEFT JOIN recipients r ON r.tenant_id = d.tenant_id AND r.id = d.recipient_id "
+                         "WHERE d.client_id = CAST(:c AS uuid) ORDER BY d.month, d.day", {"c": cid})
+
+
+async def add_date(s, tid, cid, f):
+    return await s.one(
+        "INSERT INTO client_dates (tenant_id, client_id, recipient_id, title, month, day, year, remind_days) "
+        "VALUES (CAST(:t AS uuid), CAST(:c AS uuid), CAST(:r AS text)::uuid, :ti, CAST(:m AS text)::smallint, CAST(:d AS text)::smallint, "
+        "CAST(:y AS text)::smallint, CAST(:rd AS text)::smallint) RETURNING id",
+        {"t": tid, "c": cid, "r": f.get("recipient_id"), "ti": f["title"], "m": f["month"], "d": f["day"], "y": f.get("year"), "rd": f.get("remind_days", 3)})
+
+
+async def delete_date(s, cid, did):
+    return await s.one("DELETE FROM client_dates WHERE id = CAST(:i AS uuid) AND client_id = CAST(:c AS uuid) RETURNING id", {"i": did, "c": cid})
+
+
+async def set_date_done(s, did, year):
+    return await s.one("UPDATE client_dates SET done_year = CAST(:y AS text)::smallint WHERE id = CAST(:i AS uuid) RETURNING id", {"i": did, "y": year})
+
+
+async def all_dates(s):
+    """Все даты студии с заказчиком, получателем и последним заказом для этого человека (для «Скоро праздники»)."""
+    return await s.fetch(
+        f"SELECT {DATE_COLS}, c.name AS client_name, c.phone AS client_phone, coalesce(r.phone, '') AS recipient_phone, "
+        "(SELECT o.id FROM orders o WHERE o.tenant_id = d.tenant_id AND o.client_id = d.client_id AND o.status <> 'cancelled' "
+        "   AND (d.recipient_id IS NULL OR o.recipient_id = d.recipient_id) ORDER BY o.due_date DESC LIMIT 1) AS last_order_id "
+        "FROM client_dates d JOIN clients c ON c.tenant_id = d.tenant_id AND c.id = d.client_id "
+        "LEFT JOIN recipients r ON r.tenant_id = d.tenant_id AND r.id = d.recipient_id")
 
 
 # ---------- склад ----------

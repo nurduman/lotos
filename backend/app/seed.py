@@ -25,6 +25,7 @@ async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, chan
     err.update(settle_payment(clean))
     assert not err, err
     cid = await repo.upsert_client(s, tid, clean["name"], clean["phone"])
+    clean["recipient_id"] = await repo.upsert_recipient(s, tid, cid, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
     oid = await repo.insert_order(s, tid, mgr, clean, cid)
     await repo.add_event(s, tid, oid, mgr, "created", f"Заказ создан ({channel})", rev=1)
     rev = 1
@@ -42,6 +43,18 @@ async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, chan
         await repo.set_order(s, oid, status=status)
         await repo.add_event(s, tid, oid, flor, "complete", "Букет собран (проверка 4 из 4)", rev=rev)
     return oid
+
+
+async def _seed_dates(s, tid: str, today: date):
+    """Важные даты демо-клиентов: часть попадает в «Скоро праздники» на ближайшие дни."""
+    for phone, rphone, title, shift, year in [("+77000000001", "+77000000011", "День рождения мамы", 4, 1968),
+                                               ("+77000000008", "+77000000012", "Годовщина свадьбы", 2, 2015),
+                                               ("+77000000003", None, "День рождения", 10, 1994),
+                                               ("+77000000004", None, "День рождения", 120, None)]:
+        cl = await s.one("SELECT id FROM clients WHERE phone = CAST(:p AS text)", {"p": phone})
+        rec = await s.one("SELECT id FROM recipients WHERE client_id = CAST(:c AS uuid) AND phone = CAST(:p AS text)", {"c": cl["id"], "p": rphone}) if rphone else None
+        d = today + timedelta(days=shift)
+        await repo.add_date(s, tid, cl["id"], {"title": title, "month": d.month, "day": d.day, "year": year, "recipient_id": rec and rec["id"]})
 
 
 async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
@@ -66,6 +79,7 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
     await _order(s, tid, mgr, flor, day=tm, time="10:00", name="Нурлан М.", phone="+77000000008", addr="пр. Туран 37", items="Розы белые, 21 шт.",
                  channel="Телефон", price=36000, paid=10000, card="Любимой жене",
                  recipient_name="Жанар М.", recipient_phone="+77000000012")
+    await _seed_dates(s, tid, today)
     for name, unit, qty, mn, price in [("Розы красные", "шт", 40, 20, 900), ("Розы белые", "шт", 12, 15, 1000), ("Пионы", "шт", 18, 10, 2500),
                                        ("Тюльпаны", "шт", 60, 30, 600), ("Хризантемы", "шт", 25, 15, 700), ("Герберы", "шт", 8, 10, 800),
                                        ("Эвкалипт", "ветка", 20, 5, 500), ("Бумага крафт", "м", 30, 10, 500), ("Лента атласная", "рул", 14, 5, 300)]:

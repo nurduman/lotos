@@ -453,3 +453,63 @@ def parse_message(text: str, today: date) -> dict:
         r["delivery"], tags["delivery"] = "pickup", "check"
     required = ["name", "phone", "due_date", "due_time", "items"] + ([] if r.get("delivery") == "pickup" else ["addr"])
     return {"fields": r, "tags": tags, "missing": [k for k in required if k not in r]}
+
+
+# ---------------- важные даты заказчика ----------------
+_MDAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def validate_client_date(data: dict, this_year: int) -> tuple[dict, dict]:
+    """{title, date: 'ГГГГ-ММ-ДД' или 'ММ-ДД', remind_days?, recipient_id?} → (поля, ошибки). Год необязателен."""
+    clean, errors = {}, {}
+    title = " ".join(str(data.get("title") or "").split())
+    if not title:
+        errors["title"] = "Что за дата? Например, «День рождения мамы»"
+    elif len(title) > 80:
+        errors["title"] = "Слишком длинно (максимум 80 символов)"
+    else:
+        clean["title"] = title
+    m = re.fullmatch(r"(?:(\d{4})-)?(\d{2})-(\d{2})", str(data.get("date") or "").strip())
+    if not m:
+        errors["date"] = "Укажите день и месяц"
+    else:
+        y, mo, d = (int(m.group(1)) if m.group(1) else None), int(m.group(2)), int(m.group(3))
+        if not (1 <= mo <= 12 and 1 <= d <= _MDAYS[mo - 1]) or (y is not None and not 1900 <= y <= this_year):
+            errors["date"] = "Такой даты нет"
+        elif y is not None and mo == 2 and d == 29 and not (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)):
+            errors["date"] = "Такой даты нет"
+        else:
+            clean.update(month=mo, day=d, year=y)
+    try:
+        rd = int(data.get("remind_days", 3))
+        if not 0 <= rd <= 30:
+            raise ValueError
+        clean["remind_days"] = rd
+    except (TypeError, ValueError):
+        errors["remind_days"] = "За сколько дней напомнить: от 0 до 30"
+    return clean, errors
+
+
+def next_occurrence(month: int, day: int, today: date) -> date:
+    """Ближайший (сегодня или позже) день с этим числом и месяцем. 29 февраля в невисокосный год — 28 февраля."""
+    for y in (today.year, today.year + 1):
+        try:
+            d = date(y, month, day)
+        except ValueError:
+            d = date(y, month, 28)
+        if d >= today:
+            return d
+    return d
+
+
+def upcoming_dates(rows: list[dict], today: date, days: int = 14) -> list[dict]:
+    """Даты в ближайшие days дней, кроме уже отработанных в этом году. due — пора связаться (в пределах remind_days)."""
+    out = []
+    for r in rows:
+        nd = next_occurrence(r["month"], r["day"], today)
+        left = (nd - today).days
+        if left > days or r.get("done_year") == nd.year:
+            continue
+        out.append({**r, "next": nd.isoformat(), "days_left": left, "due": left <= r["remind_days"],
+                    "age": nd.year - r["year"] if r.get("year") else None})
+    return sorted(out, key=lambda x: (x["days_left"], x["title"]))

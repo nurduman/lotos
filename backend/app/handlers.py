@@ -86,7 +86,7 @@ def order_view(o: dict, role: str) -> dict:
     o["changed"] = o["edits"] > 0
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
-        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
+        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at"):
             o.pop(k, None)
         o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
     else:
@@ -371,6 +371,7 @@ async def orders_create(c: Ctx):
             raise ApiError(409, "duplicate", "Похожий заказ уже есть", extra={"duplicates": [
                 {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
     client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
+    clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
     oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
     o = await repo.get_order(c.s, oid)
@@ -470,6 +471,9 @@ async def order_patch(c: Ctx):
     client_id = None
     if "phone" in clean or "name" in clean:
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
+    if client_id or {"recipient_name", "recipient_phone"} & clean.keys():
+        clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id or o["client_id"], clean.get("recipient_name", o["recipient_name"]),
+                                                            clean.get("recipient_phone", o["recipient_phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
     payment = {d["field"] for d in diff} <= rules.PAYMENT_FIELDS
     await repo.add_event(c.s, c.tid, o["id"], c.user, "payment" if payment else "edit",

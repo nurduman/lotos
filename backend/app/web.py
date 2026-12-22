@@ -19,6 +19,7 @@ from .errors import ApiError, Conflict, DbUnavailable
 from . import handlers_fin  # noqa: F401 — регистрирует маршруты /api/fin
 from . import handlers_int  # noqa: F401 — регистрирует маршруты /api/integrations
 from . import handlers_addr  # noqa: F401 — регистрирует маршруты /api/address
+from . import handlers_profiles  # noqa: F401 — регистрирует маршруты профилей клиентов
 from .handlers import ROUTES, Ctx
 from .security import read_token
 
