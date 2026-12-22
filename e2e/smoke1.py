@@ -1,9 +1,12 @@
+import os
 import sys, time
 from playwright.sync_api import sync_playwright
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
-OUT = "/home/claude/crm/e2e/shots/"
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+OUT = os.environ.get("E2E_OUT", "/tmp/e2e-shots/smoke1") + "/"
+os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    b = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
     ctx = b.new_context(viewport={"width": 1366, "height": 850})
     pg = ctx.new_page()
     errs = []

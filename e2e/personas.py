@@ -4,10 +4,12 @@
 время шагов, ошибки, застревания, исправления вручную, итоговую правильность данных.
 Запуск: python3 e2e/personas.py [адрес] [выходной.json]
 """
+import os
 import json, random, re, sys, time, multiprocessing as mp
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/home/claude/lotos/e2e/personas_result.json"
 
 BASE_MSG = "Добрый день! Нужны 15 розовых пионов на завтра к 18:00. Привезти на ул. Абая 10, кв. 5. Упаковка белая. Открытку напишите: «Люблю тебя»"
@@ -300,7 +302,7 @@ def run(p):
     out = dict(persona={k: v for k, v in p.items()}, events=[], clicks=0)
     try:
         with sync_playwright() as pw:
-            br = pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+            br = pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
             ctx = br.new_context(viewport=M if p["dev"] == "mobile" else D, locale="ru-RU", timezone_id="Asia/Almaty",
                                  has_touch=p["dev"] == "mobile", is_mobile=p["dev"] == "mobile")
             page = ctx.new_page()

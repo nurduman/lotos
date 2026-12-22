@@ -545,14 +545,15 @@ async def _write_off_lines(c: Ctx, o: dict) -> str:
     """Списывает цветы и материалы заказа со склада один раз. Если на складе меньше, чем в заказе, списывает
     сколько есть и пишет в журнал заказа, чего не хватило, — менеджер поправит остаток вручную."""
     short = []
-    for x in o["lines"]:
-        item = await repo.stock_item(c.s, x["item_id"])
+    # позиции блокируются по порядку id: два заказа с одинаковыми цветами не ждут друг друга по кругу
+    for x in sorted(o["lines"], key=lambda x: str(x["item_id"])):
+        item = await repo.stock_item(c.s, x["item_id"], lock=True)
         if not item:
             short.append(f"{x['name']} (удалена со склада)")
             continue
         q = min(int(x["qty"]), item["qty"])
-        if q > 0:
-            await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}")
+        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}"):
+            raise RuntimeError("остаток изменился под блокировкой")  # не должно случиться; откатываем весь «Букет собран»
         if q < int(x["qty"]):
             short.append(f"{x['name']} — не хватило {int(x['qty']) - q} {x.get('unit', '')}".strip())
     return ". Списано со склада" + (f"; не хватило: {', '.join(short)}" if short else "")

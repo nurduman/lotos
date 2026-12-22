@@ -305,8 +305,9 @@ async def stock_change(s, tid, user, item_id, delta, kind, reason):
     return row
 
 
-async def stock_item(s, item_id):
-    return await s.one("SELECT id, name, qty FROM stock_items WHERE id = CAST(:i AS uuid)", {"i": item_id})
+async def stock_item(s, item_id, lock=False):
+    """lock=True — до конца транзакции: остаток, прочитанный для списания, никто не изменит параллельно."""
+    return await s.one("SELECT id, name, qty FROM stock_items WHERE id = CAST(:i AS uuid)" + (" FOR UPDATE" if lock else ""), {"i": item_id})
 
 
 async def stock_moves(s, limit=80):

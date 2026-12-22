@@ -1,8 +1,10 @@
 """Крайние случаи в настоящем Chrome: двойной клик, битая сессия, XSS, регистрация, медленный сервер, прямые ссылки."""
+import os
 import re, sys, time, json
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
 results, problems = [], []
 
 
@@ -21,7 +23,7 @@ def api(page, method, path, body=None, token=None):
 
 
 with sync_playwright() as p:
-    br = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    br = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
     ctx = br.new_context(bypass_csp=True, viewport={"width": 1366, "height": 850}, locale="ru-RU", timezone_id="Asia/Almaty")
     pg = ctx.new_page(); watch(pg, "edge")
 

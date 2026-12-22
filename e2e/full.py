@@ -1,9 +1,11 @@
 """Сквозной тест в настоящем Chrome: три сценария теста + навигация, ссылки, мобильная версия, обрыв связи."""
+import os
 import re, sys, time
 from playwright.sync_api import sync_playwright, expect
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
-OUT = "/home/claude/crm/e2e/shots/"
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+OUT = os.environ.get("E2E_OUT", "/tmp/e2e-shots/full") + "/"
 results, problems = [], []
 
 
@@ -31,8 +33,9 @@ def demo(browser, role, vp, tag):
     return ctx, pg
 
 
+os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
-    br = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    br = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
     D = {"width": 1366, "height": 850}
     M = {"width": 390, "height": 844}
 
