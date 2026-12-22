@@ -44,7 +44,7 @@ with sync_playwright() as p:
     mg.wait_for_selector("a.oc")
     check("доска: карточки заказов отображаются", mg.locator("a.oc").count() >= 7)
     no_hscroll(mg, "доска")
-    for nav, h1 in [("clients", "Клиенты"), ("stock", "Склад"), ("log", "Журнал"), ("team", "Команда"), ("new", "Новый заказ"), ("board", "Заказы")]:
+    for nav, h1 in [("clients", "Клиенты"), ("stock", "Склад"), ("notify", "Уведомления"), ("team", "Команда"), ("new", "Новый заказ"), ("board", "Заказы")]:
         mg.click(f'.side [data-nav="{nav}"]')
         mg.wait_for_function("h => { const e = document.querySelector('#view h1'); return e && e.innerText.startsWith(h); }", arg=h1, timeout=8000)
         check(f"раздел «{h1}» открывается", mg.inner_text("#view h1").startswith(h1))

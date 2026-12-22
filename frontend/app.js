@@ -9,7 +9,7 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
@@ -36,6 +36,7 @@ const IC = {
   repeat: '<path d="M4 11V9a3 3 0 013-3h12l-3-3M20 13v2a3 3 0 01-3 3H5l3 3" stroke-linecap="round" stroke-linejoin="round"/>',
   percent: '<path d="M19 5L5 19" stroke-linecap="round"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
   report: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 17v-3M12 17v-6M15 17v-4" stroke-linecap="round" stroke-linejoin="round"/>',
+  bell: '<path d="M6 16V11a6 6 0 0112 0v5l1.5 2h-15L6 16zM10 20.5a2.2 2.2 0 004 0" stroke-linecap="round" stroke-linejoin="round"/>',
   flower: '<circle cx="12" cy="9" r="3"/><path d="M12 12v9M12 17c-4 0-6-2-6.5-5 3.5 0 6 1.5 6.5 5zM12 17c4 0 6-2 6.5-5-3.5 0-6 1.5-6.5 5z" stroke-linecap="round"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">${IC[n]}</svg>`;
@@ -180,7 +181,7 @@ function setSession(res) {
   store.set('crm_token', res.token);
 }
 function logout(expired = false) {
-  S.token = S.user = S.tenant = null; S.kaspi = undefined; store.set('crm_token', null); stopPoll();
+  S.token = S.user = S.tenant = null; S.kaspi = undefined; store.set('crm_token', null); stopPoll(); stopNotifPoll();
   $('#app').innerHTML = '';
   if (expired) toast('Сессия закончилась. Войдите заново.', 'bad');
   go('login', null, true);
@@ -197,10 +198,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 /* ---------- каркас ---------- */
 const NAV = {
-  manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
+  manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
   florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
   director: [['-', 'Финансы'], ['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['fixed', 'Постоянные расходы', 'repeat'], ['taxes', 'Налоги', 'percent'], ['reports', 'Отчёты', 'report'],
-    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['log', 'Журнал', 'log'], ['team', 'Команда', 'team']],
+    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
 };
 const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
   director: [['fin', 'Обзор', 'chart'], ['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['money', 'Деньги', 'wallet'], ['more', 'Ещё', 'more']] };
@@ -215,15 +216,30 @@ function renderShell(active) {
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
       <nav class="nav" aria-label="Разделы">${navFor(role).map(link).join('')}</nav>
       <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
-    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${roleText()}</span></div>
+    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${roleText()}</span>${canNotify() ? `<a class="mob-bell" href="#notify" data-nav-bell aria-label="Уведомления">${icon('bell')}<span class="count hide" data-count="notify"></span></a>` : ''}</div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${tabsFor(role).map(link).join('')}</nav></div></div>`;
   $('#logout1').onclick = () => logout();
   $('#skip').onclick = () => $('#main').focus();
   setActive(active);
+  startNotifPoll();
 }
+/* ---------- уведомления: счётчик в меню обновляется сам, раз в 30 секунд ---------- */
+const canNotify = () => ['manager', 'director'].includes(S.user?.role);
+function paintNotif(r) {
+  S.notif = r;
+  setCount('notify', r.unread > 99 ? '99+' : r.unread || (r.whatsnew ? '•' : ''));
+  $$('[data-count="notify"]').forEach(e => { e.classList.toggle('dot', !r.unread && r.whatsnew); e.title = r.unread ? `Непрочитанных: ${r.unread}` : r.whatsnew ? 'Есть обновление программы' : ''; });
+}
+function refreshNotif() { return canNotify() && S.token ? api('GET', '/notifications/count').then(paintNotif).catch(() => {}) : Promise.resolve(); }
+function startNotifPoll() {
+  if (S.notifTimer || !canNotify()) return;
+  refreshNotif();
+  S.notifTimer = setInterval(() => { if (!document.hidden) refreshNotif(); }, 30000);
+}
+function stopNotifPoll() { clearInterval(S.notifTimer); S.notifTimer = null; S.notif = null; }
 function setActive(k) {
-  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly', roles: 'team', channels: 'team', integrations: 'team' }[k];
+  const parent = { log: 'notify', order: 'board', new: 'board', client: 'clients', work: 'assembly', roles: 'team', channels: 'team', integrations: 'team' }[k];
   $$('[data-nav]').forEach(a => {
     const inBar = !!a.closest('.tabbar'), keys = $$('[data-nav]', a.parentElement).map(x => x.dataset.nav);
     const target = keys.includes(k) ? k : parent && keys.includes(parent) ? parent : inBar ? 'more' : k;
@@ -1454,10 +1470,66 @@ pages.receive = async (_, my) => {
   drawList(); drawNew(); paintSum(); $('[data-q]')?.focus();
 };
 
+
+/* ---------- уведомления ---------- */
+const NCATS = [['all', 'Все'], ['orders', 'Заказы'], ['florist', 'Флористы'], ['stock', 'Склад'], ['new', 'Что нового']];
+const NICON = { orders: 'orders', florist: 'flower', stock: 'box' };
+function notifHtml(n) {
+  const no = n.number ? `<a href="#order/${n.order_id}"><b>№${n.number}</b></a>` : '', who = n.client ? ` · ${esc(n.client)}` : '';
+  let head, body = '';
+  if (n.src === 'stock') {
+    head = `${n.kind === 'receive' ? 'Приход на склад' : 'Списание со склада'}${n.text ? ': ' + esc(n.text) : ''}`;
+    body = `<div class="n-items">${(n.items || []).map(x => `${esc(x.item)} <b>${x.delta > 0 ? '+' : '−'}${Math.abs(x.delta)} ${esc(x.unit)}</b>`).join(', ')}</div>`;
+  } else {
+    const T = { created: `Новый заказ ${no}${who}`, edit: `Изменён заказ ${no}${who}`, send: `${no} отправлен флористу`, ack: `Флорист прочитал заказ ${no}`,
+      complete: `Букет ${no} собран`, question: `Вопрос флориста по заказу ${no}`, answer: `Ответ флористу по заказу ${no}`, payment: `Оплата по заказу ${no}${who}`,
+      status: `Заказ ${no}: ${esc(n.text)}`, stock: `Заказ ${no}: ${esc(n.text)}` };
+    head = T[n.kind] || `${no} · ${esc(n.text)}`;
+    if (['edit', 'payment'].includes(n.kind) && n.changes?.length) body = diffHtml(n.changes);
+    else if (['question', 'answer'].includes(n.kind)) body = `<div class="n-q">«${esc(n.text)}»</div>`;
+    else if (n.kind === 'created' && n.text) body = `<div class="muted small">${esc(n.text)}</div>`;
+  }
+  return `<li class="n-it c-${n.cat}${n.unread ? ' unread' : ''}${n.kind === 'question' ? ' n-ask' : ''}"><span class="n-ic" aria-hidden="true">${icon(NICON[n.cat] || 'bell')}</span>
+    <div class="n-tx"><div class="n-h">${head}${n.unread ? '<span class="n-new">новое</span>' : ''}</div>${body}<div class="when">${esc(n.actor || 'Система')} · ${fmtWhen(n.at)}</div></div></li>`;
+}
+function releasesHtml(r) {
+  return r.releases.map((x, i) => `<article class="card rel${x.v === r.latest && r.seen !== r.latest ? ' rel-new' : ''}"><div class="rel-h"><h2>${esc(x.title)}</h2><span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}${i === 0 ? ' · последнее обновление' : ''}</span></div>
+    <ul>${x.items.map(t => `<li>${esc(t)}</li>`).join('')}</ul></article>`).join('');
+}
+pages.notify = async (_, my) => {
+  const cat = NCATS.some(c => c[0] === S.notifCat) ? S.notifCat : 'all';
+  const head = n => pageHead('Уведомления', 'Что сделали флористы и коллеги. Ваши действия сюда не попадают.', '<a class="btn ghost sm" href="#log">Вся история заказов</a>') +
+    `<div class="chips" id="ncat" role="group" aria-label="Показать">${NCATS.map(([k, l]) => `<button class="chip${k === cat ? ' on' : ''}" data-cat="${k}" aria-pressed="${k === cat}">${l}${k === 'new' && n?.whatsnew ? ' <span class="count dot">•</span>' : ''}</button>`).join('')}</div>`;
+  const bind = () => { $$('#ncat [data-cat]').forEach(b => b.onclick = () => { S.notifCat = b.dataset.cat; route(); }); };
+  if (cat === 'new') {
+    const r = await api('GET', '/whatsnew'); if (stale(my)) return;
+    view().innerHTML = head({ whatsnew: false }) + `<div class="rels">${releasesHtml(r)}</div>`;
+    bind();
+    if (r.seen !== r.latest) api('POST', '/whatsnew/seen', {}).then(() => refreshNotif()).catch(() => {});
+    return;
+  }
+  const load = async first => {
+    const r = await api('GET', '/notifications?cat=' + cat); if (stale(my)) return;
+    const shown = first ? r.items : r.items.map(x => ({ ...x, unread: x.unread || S.notifShown?.has(x.id) }));
+    if (first) S.notifShown = new Set(r.items.filter(x => x.unread).map(x => x.id));  // подсветка «новое» остаётся, пока страница открыта
+    const days = [];
+    shown.forEach(n => { const d = new Date(n.at).toLocaleDateString('sv-SE', { timeZone: TZ }); (days.at(-1)?.d === d ? days.at(-1).items : (days.push({ d, items: [] }), days.at(-1).items)).push(n); });
+    const banner = r.whatsnew && cat === 'all' ? `<div class="alert info n-rel"><span>Программа обновилась — посмотрите, что нового.</span><button class="btn sm" id="n-rel">Что нового</button></div>` : '';
+    view().innerHTML = head(r) + banner + (shown.length ? days.map(g => `<section class="n-day"><h2 class="n-dh">${fmtDay(g.d)}</h2><ul class="n-list card">${g.items.map(notifHtml).join('')}</ul></section>`).join('') + '<a class="n-more" href="#log">Вся история заказов, включая ваши действия →</a>'
+      : `<div class="card empty"><b>Новых событий нет</b><p class="muted">Здесь появится, когда флорист соберёт букет или задаст вопрос, коллега изменит заказ или проведёт приход на склад. Показываем последние две недели.</p></div>`);
+    bind();
+    if ($('#n-rel')) $('#n-rel').onclick = () => { S.notifCat = 'new'; route(); };
+    if (r.items.length && r.unread) api('POST', '/notifications/seen', { at: r.items[0].at }).then(paintNotif.bind(null, { ...r, unread: 0 })).catch(() => {});
+    else paintNotif(r);
+  };
+  await load(true);
+  S.pollFn = () => load(false); startPoll(S.pollFn, 15000);
+};
+
 /* ---------- журнал, команда, «ещё» ---------- */
 pages.log = async (_, my) => {
   const r = await api('GET', '/events'); if (stale(my)) return;
-  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+  view().innerHTML = pageHead('Журнал', 'Вся история заказов, включая ваши действия', '<a class="btn ghost sm" href="#notify">← Уведомления</a>') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
 };
 /* Права ролей фиксированы и проверяются на сервере; здесь — понятная таблица, кто что может */
 const RIGHTS = [
@@ -1598,7 +1670,7 @@ pages.channels = async (_, my) => {
 pages.more = async () => {
   const row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`, role = S.user.role;
   const inTabs = tabsFor(role).map(x => x[0]);
-  const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[0] === 'log' ? 'Журнал заказов' : x[1]]),
+  const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[1]]),
     ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : [])];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
