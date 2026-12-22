@@ -392,3 +392,9 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .fcard .fwhat{font-size:18px;font-weight:600;margin:4px 0}
 .fjump{display:none;margin-bottom:10px}
 @media (max-width:900px){.fcols{grid-template-columns:repeat(3,86%);margin:0 -14px;padding:0 14px 6px;scroll-padding:0 14px}.fjump{display:flex}}
+/* Неоплаченные: красная полоса слева; если букет уже уехал или выполнен — ещё и красноватый фон */
+.oc.debt{border-left:4px solid var(--coral);padding-left:10px}
+.oc.debt.hot{background:linear-gradient(0deg,var(--coralbg),var(--coralbg)),#fff;border-color:rgba(180,60,40,.35);border-left-color:var(--coral)}
+.col-debt{margin:-4px 6px 10px;font-size:12.5px;font-weight:600;color:var(--coral)}
+.debt-sum{color:var(--coral);font-weight:600}
+.chip-debt.on{background:var(--coral);border-color:var(--coral);color:#fff}

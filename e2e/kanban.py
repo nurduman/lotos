@@ -67,6 +67,18 @@ with sync_playwright() as p:
     mg.on("console", lambda m: errs.append(m.text) if m.type == "error" and "409" not in m.text else None)
     demo(mg, "manager"); mg.wait_for_selector("#cols .oc")
     check("подсказка про перетаскивание", "можно перетащить" in mg.inner_text(".dnd-hint"))
+    # 0) неоплаченные подсвечены красным, фильтр «Не оплачено»
+    info = mg.evaluate("""() => [...document.querySelectorAll('.cols .oc')].map(c => ({n: c.querySelector('.num').textContent, debt: c.classList.contains('debt'), hot: c.classList.contains('hot'), stripe: getComputedStyle(c).borderLeftWidth, badge: [...c.querySelectorAll('.badge')].map(b => b.textContent).join('|')}))""")
+    bad = [i for i in info if ("Не оплачено" in i["badge"] or "Доплатить" in i["badge"]) != i["debt"]]
+    check("неоплаченные карточки — с красной полосой, оплаченные — без", any(i["debt"] for i in info) and not bad and all(i["stripe"] == "4px" for i in info if i["debt"]), bad or info)
+    check("в карточке видно, сколько получить", all("₸" in i["badge"] for i in info if i["debt"]), [i["badge"] for i in info if i["debt"]])
+    n_debt = sum(i["debt"] for i in info)
+    check("в шапке — сколько не оплачено и на какую сумму", f"не оплачено {n_debt} на" in norm(mg.inner_text(".top .sub")), mg.inner_text(".top .sub"))
+    mg.click("label.chip-debt"); mg.wait_for_timeout(300)
+    left = mg.evaluate("[...document.querySelectorAll('.cols .oc')].every(c => c.classList.contains('debt')) && document.querySelectorAll('.cols .oc').length")
+    check("фильтр «Не оплачено» оставляет только должников", left == n_debt, left)
+    mg.screenshot(path=f"{OUT}/unpaid_filter.png")
+    mg.click("label.chip-debt"); mg.wait_for_timeout(300)
     # 1) «Принят» → «Сборка» = отправить флористу
     up = mouse_drag(mg, 1003, "assembling")
     hl = mg.evaluate("[...document.querySelectorAll('.col[data-s]')].map(c => c.dataset.s + ':' + (c.classList.contains('drop-ok') ? 'ok' : c.classList.contains('drop-no') ? 'no' : 'home')).join(' ')")
