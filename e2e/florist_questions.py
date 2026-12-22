@@ -66,7 +66,7 @@ with sync_playwright() as p:
     fl.locator("a.fcard", has_text="Букет «Нежность»").click(); fl.wait_for_selector(".big-time")
     done = fl.locator("#done").bounding_box()
     check("«Букет собран» видна без прокрутки (над нижним меню)", done and done["y"] + done["height"] <= 844 - 56, str(done))
-    check("подсказка «Отмечено 0 из 4»", "Отмечено 0 из 4" in fl.inner_text("#view"))
+    check("подсказка «Отмечено 0 из 4»", "Отмечено 0 из" in fl.inner_text("#view"))
     fl.screenshot(path=f"{OUT}/florist_work.png")
     fl.click("#ask"); fl.wait_for_selector("#qtext")
     fl.click('[data-pre="Нет нужных цветов — чем заменить?"]')

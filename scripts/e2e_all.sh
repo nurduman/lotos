@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 export DGIS_API_URL=http://127.0.0.1:8798/3.0 DGIS_API_KEY=test-2gis-key  # 2GIS — заглушка из e2e/address.py
 export KASPI_API_URL=http://127.0.0.1:8799/shop/api/v2  # Kaspi — никуда наружу: проверяется только ошибка связи
 fail=()
-for s in full edge order_card profiles loyalty kanban address stock_roles redesign sprint1 florist_questions; do
+for s in full edge order_card profiles loyalty kanban testers_feedback address stock_roles redesign sprint1 florist_questions; do
   bash scripts/devserver.sh >/dev/null || { fail+=("$s (сервер)"); continue; }
   out=$(timeout 600 python3 "e2e/$s.py" 2>&1); code=$?
   echo "== $s: $(echo "$out" | grep -E 'ИТОГО' | tail -1)"

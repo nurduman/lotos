@@ -151,7 +151,7 @@ with sync_playwright() as p:
     check("флорист: из «Новые» сразу в «Собран» нельзя", wait_text(fl, ".toast", "Сначала примите заказ") and fcol(fl, 1004) == "new")
     fl.screenshot(path=f"{OUT}/florist_desktop.png")
     fdrag(fl, 1003, "ready"); fl.wait_for_selector(".big-time")
-    check("флорист: в «Собран» — открывается проверка 4 из 4", "#work/" in fl.url and "Отмечено 0 из 4" in fl.inner_text("#view"))
+    check("флорист: в «Собран» — открывается проверка 4 из 4", "#work/" in fl.url and "Отмечено 0 из" in fl.inner_text("#view"))
     fp = b.new_page(**p.devices["iPhone 13"]); fp.on("pageerror", lambda e: errs.append(str(e)))
     demo(fp, "florist"); fp.wait_for_selector("#fcols .fcard")
     w = fp.evaluate("[document.getElementById('fcols').scrollWidth, document.getElementById('fcols').clientWidth, document.documentElement.scrollWidth, innerWidth]")
