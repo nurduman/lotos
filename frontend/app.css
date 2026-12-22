@@ -372,3 +372,45 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
 .loy-moves{list-style:none;margin:12px 0 0;padding:0}
 .loy-moves li{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line2)}
 .loy-moves b{min-width:64px} .loy-moves b.pos{color:var(--ok)}
+/* Перетаскивание карточек на доске */
+.dnd-hint{margin:-4px 0 10px}
+body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
+.cols .oc{cursor:grab;-webkit-touch-callout:none}
+.oc.dragging{opacity:.35}
+.oc.ghost{position:fixed;left:0;top:0;z-index:60;pointer-events:none;box-shadow:0 12px 30px rgba(0,0,0,.18);margin:0}
+.col{transition:background .12s,outline-color .12s;outline:2px dashed transparent;outline-offset:-2px}
+.col.drop-ok{background:var(--okbg);outline-color:rgba(29,122,74,.35)}
+.col.drop-ok.over{outline-color:var(--ok);outline-style:solid}
+.col.drop-no{opacity:.55}
+.col.drop-no.over{outline-color:var(--coral)}
+/* Канбан флориста: три колонки; на телефоне листаются вбок с «прилипанием» */
+.fcols{display:grid;grid-template-columns:repeat(3,minmax(280px,1fr));gap:14px;align-items:start;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}
+.fcols>.col{scroll-snap-align:start}
+.fcols .fcard{cursor:grab;-webkit-touch-callout:none;margin-bottom:10px}
+.fcard.dragging{opacity:.35}
+.fcard.ghost{position:fixed;left:0;top:0;z-index:60;pointer-events:none;margin:0;box-shadow:0 12px 30px rgba(0,0,0,.18)}
+.fcard .fwhat{font-size:18px;font-weight:600;margin:4px 0}
+.fjump{display:none;margin-bottom:10px}
+@media (max-width:900px){.fcols{grid-template-columns:repeat(3,86%);margin:0 -14px;padding:0 14px 6px;scroll-padding:0 14px}.fjump{display:flex}}
+/* Неоплаченные: красная полоса слева; если букет уже уехал или выполнен — ещё и красноватый фон */
+.oc.debt{border-left:4px solid var(--coral);padding-left:10px}
+.oc.debt.hot{background:linear-gradient(0deg,var(--coralbg),var(--coralbg)),#fff;border-color:rgba(180,60,40,.35);border-left-color:var(--coral)}
+.col-debt{margin:-4px 6px 10px;font-size:12.5px;font-weight:600;color:var(--coral)}
+.debt-sum{color:var(--coral);font-weight:600}
+.chip-debt.on{background:var(--coral);border-color:var(--coral);color:#fff}
+/* Этапы заказа */
+.steps{background:#fff;border:1px solid var(--line2);border-radius:var(--r);padding:14px 16px 10px;margin-bottom:14px}
+.steps ol{list-style:none;margin:0;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
+.steps li{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:3px;min-width:0}
+.steps li:not(:first-child)::before{content:"";position:absolute;top:13px;right:calc(50% + 17px);width:calc(100% - 28px);height:2px;background:var(--line2)}
+.steps li.past::before,.steps li.now::before{background:var(--ok)}
+.steps .dot{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--bg,#f4f1ec);color:var(--muted);border:2px solid var(--line2);position:relative}
+.steps li.past .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+.steps li.now .dot{background:#fff;border-color:var(--ok);color:var(--ok);box-shadow:0 0 0 4px var(--okbg)}
+.steps .sl{font-size:13px;font-weight:600}
+.steps li.next .sl{color:var(--muted);font-weight:500}
+.steps .st{font-size:12px;color:var(--muted);min-height:15px}
+.steps-note{margin:8px 0 0;font-size:13px;color:var(--muted);text-align:center}
+.steps-note.cancel{color:var(--coral);font-weight:600}
+.steps.off li .dot{filter:grayscale(1);opacity:.7}
+@media (max-width:600px){.steps{padding:12px 8px 8px}.steps .sl{font-size:11.5px}.steps .st{font-size:10.5px}.steps .st .muted{display:none}.steps li:not(:first-child)::before{right:calc(50% + 15px);width:calc(100% - 24px)}}

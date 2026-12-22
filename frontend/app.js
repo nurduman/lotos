@@ -1,6 +1,6 @@
 'use strict';
 /* Лотос CRM — фронтенд без сборки. Все данные приходят из /api, ничего не хранится в браузере кроме токена. */
-const S = { token: null, user: null, tenant: null, cfg: null, nav: 0, pollTimer: null, prefill: null, board: { date: 'today', q: '', channel: '', changed: false } };
+const S = { token: null, user: null, tenant: null, cfg: null, nav: 0, pollTimer: null, prefill: null, board: { date: 'today', q: '', channel: '', changed: false, debt: false } };
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -106,10 +106,10 @@ function toast(msg, kind = '', ms = 4200) {
   while (box.children.length > 2) box.firstChild.remove();
   setTimeout(() => t.remove(), Math.min(ms, 3800));
 }
-function modal({ title, body, actions = [], onOpen }) {
+function modal({ title, body, actions = [], onOpen, onClose }) {
   const root = $('#modal-root'), back = document.activeElement;
   root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title"><h2 id="m-title">${esc(title)}</h2><div id="m-body">${body}</div><div class="row wrap m-actions" id="m-actions"></div></div></div>`;
-  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (back?.isConnected) back.focus({ preventScroll: true }); };
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); onClose?.(); if (back?.isConnected) back.focus({ preventScroll: true }); };
   const onKey = e => {
     if (e.key === 'Escape') return close();
     if (e.key !== 'Tab' || !root.firstChild) return;
@@ -663,6 +663,9 @@ pages.login = async () => {
 
 /* ---------- доска заказов ---------- */
 const COLS = ['new', 'assembling', 'ready', 'delivery', 'done'];
+/* Неоплаченный заказ (флористу оплата не приходит — у него не подсвечиваем) */
+const isDebt = o => !!o.pay && o.pay !== 'Оплачено' && o.status !== 'cancelled' && (o.price || 0) > 0;
+const debtLeft = o => Math.max(0, (o.price || 0) - (o.paid || 0));
 function orderCard(o, withDay) {
   const flags = [];
   if (o.question === 'open') flags.push(QUESTION_BADGE.open);
@@ -672,9 +675,10 @@ function orderCard(o, withDay) {
   else if (o.changed && ['new', 'assembling', 'ready'].includes(o.status)) flags.push('<span class="badge b-warn">Изменён</span>');
   if (o.overdue) flags.push('<span class="badge b-alert">Просрочен</span>');
   if (o.delivery === 'pickup') flags.push('<span class="badge b-pickup">Самовывоз</span>');
-  if (o.pay && o.pay !== 'Оплачено' && o.status !== 'cancelled') flags.push(payBadge(o));
+  const debt = isDebt(o), left = debtLeft(o);
+  if (debt) flags.push(`<span class="badge b-unpaid">${o.pay === 'Предоплата' ? esc(payText(o)) : `Не оплачено · ${money(left)}`}</span>`);
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
-  return `<a class="oc" href="#order/${o.id}"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
+  return `<a class="oc${debt ? ' debt' : ''}${debt && ['delivery', 'done'].includes(o.status) ? ' hot' : ''}" href="#order/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
     <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
 }
 pages.board = async (_, my) => {
@@ -683,29 +687,45 @@ pages.board = async (_, my) => {
     <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
       <input class="search" type="search" id="q" placeholder="Поиск: заказчик, получатель, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
       <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${chans().map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-      <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label></div>
+      <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label>
+      <label class="chip chip-debt ${f.debt ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="debt" ${f.debt ? 'checked' : ''} style="width:auto;min-height:0"> Не оплачено <span id="debt-n"></span></label></div>
     <div id="list">${skeleton(3)}</div>`;
   const load = async () => {
     // поиск ищет по всем датам: клиент звонит про заказ, а менеджер не помнит, на какой он день
     const qs = new URLSearchParams({ date: f.q ? 'all' : f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
     const data = await api('GET', '/orders?' + qs);
-    if (stale(my)) return;
+    if (stale(my) || S.dragging) return; // во время перетаскивания доску не перерисовываем
     S.today = data.today; draw(data.orders);
     setCount('board', data.orders.filter(o => o.question === 'open').length);
     kaspiTick(() => load());
   };
-  const draw = orders => {
+  const draw = all => {
+    last = all;
+    const debts = all.filter(isDebt), sum = debts.reduce((a, o) => a + debtLeft(o), 0);
+    $('#debt-n').textContent = debts.length ? `(${debts.length})` : '';
+    const orders = f.debt ? debts : all;
     const by = s => orders.filter(o => o.status === s);
     const active = orders.filter(o => !['done', 'cancelled'].includes(o.status));
-    $('#head').innerHTML = pageHead('Заказы', `${f.q ? 'Поиск по всем датам' : f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
-    if (!orders.length) { $('#list').innerHTML = `<div class="card empty"><b>${f.q || f.channel || f.changed ? 'Ничего не найдено' : 'Заказов пока нет'}</b>${f.q || f.channel || f.changed ? 'Измените поиск или фильтры.' : 'Создайте первый заказ из сообщения клиента.'}<div style="margin-top:14px"><a class="btn pri" href="#new">Создать заказ</a></div></div>`; return; }
+    $('#head').innerHTML = pageHead('Заказы', `${f.q ? 'Поиск по всем датам' : f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}${debts.length ? ` · <span class="debt-sum">не оплачено ${debts.length} на ${money(sum)}</span>` : ''}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
+    if (!orders.length) { $('#list').innerHTML = `<div class="card empty"><b>${f.debt && all.length ? 'Все заказы оплачены' : f.q || f.channel || f.changed ? 'Ничего не найдено' : 'Заказов пока нет'}</b>${f.debt && all.length ? 'Снимите фильтр «Не оплачено», чтобы увидеть все заказы.' : f.q || f.channel || f.changed ? 'Измените поиск или фильтры.' : 'Создайте первый заказ из сообщения клиента.'}<div style="margin-top:14px"><a class="btn pri" href="#new">Создать заказ</a></div></div>`; return; }
     const cancelled = by('cancelled');
-    $('#list').innerHTML = `<div class="cols">${COLS.map(s => `<section class="col" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.q || f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
+    $('#list').innerHTML = `<p class="small muted dnd-hint">Карточку можно перетащить в соседнюю колонку${matchMedia('(pointer: coarse)').matches ? ' — нажмите и подержите' : ''}: «Принят» → «Сборка» отправляет флористу, дальше — доставка и выполнен.</p><div class="cols" id="cols">${COLS.map(s => `<section class="col" data-s="${s}" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${['delivery', 'done'].includes(s) && by(s).some(isDebt) ? `<div class="col-debt">не оплачено: ${money(by(s).filter(isDebt).reduce((a, o) => a + debtLeft(o), 0))}</div>` : ''}${by(s).map(o => orderCard(o, f.q || f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
       ${cancelled.length ? `<details style="margin-top:14px"><summary class="muted">Отменённые (${cancelled.length})</summary><div style="margin-top:10px;max-width:340px">${cancelled.map(o => orderCard(o, true)).join('')}</div></details>` : ''}`;
   };
+  let last = [];
+  // Перетаскивание между колонками: тот же путь, что кнопки на странице заказа (сервер проверяет переход)
+  bindBoardDnd($('#list'), id => last.find(o => o.id === id), async o_to => {
+    const [o, to] = o_to, how = moveAction(o, to);
+    if (how.err) { toast(how.err, 'bad'); return; }
+    if (how.confirm && !(await confirmMove(o))) return;
+    try { await api('POST', `/orders/${o.id}${how.path}`, how.body || {}); toast(how.ok, 'good'); }
+    catch (e) { toast(errMsg(e), 'bad'); }
+    await load().catch(() => {});
+  });
   $('#dates').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; f.date = b.dataset.d; $$('#dates .chip').forEach(x => x.classList.toggle('on', x === b)); $('#list').innerHTML = skeleton(3); load().catch(e => showErr(e)); };
   let t; $('#q').oninput = e => { f.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(() => load().catch(showErr), 300); };
   $('#ch').onchange = e => { f.channel = e.target.value; load().catch(showErr); };
+  $('#debt').onchange = e => { f.debt = e.target.checked; e.target.parentElement.classList.toggle('on', f.debt); draw(last); };
   $('#chg').onchange = e => { f.changed = e.target.checked; e.target.parentElement.classList.toggle('on', f.changed); load().catch(showErr); };
   const showErr = e => { $('#list').innerHTML = `<div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div>`; $('#retry').onclick = () => { $('#list').innerHTML = skeleton(3); load().catch(showErr); }; };
   S.pollFn = load; startPoll(load, 10000);
@@ -713,6 +733,79 @@ pages.board = async (_, my) => {
   await load();
 };
 
+/* Куда можно перетащить заказ и что это значит. Остальное объясняем: «Собран» отмечает флорист после проверки 4 из 4 */
+function moveAction(o, to) {
+  if (o.status === 'new' && to === 'assembling') return { path: '/send', ok: `№${o.number} отправлен флористу` };
+  if (to === 'delivery' && o.status === 'ready') return { path: '/status', body: { status: 'delivery' }, ok: `№${o.number} передан в доставку` };
+  if (to === 'done' && ['ready', 'delivery'].includes(o.status)) return { path: '/status', body: { status: 'done' }, ok: `№${o.number} выполнен`, confirm: true };
+  if (to === 'ready') return { err: '«Собран» отмечает флорист кнопкой «Букет собран» после проверки 4 из 4' };
+  if (to === 'done' || to === 'delivery') return { err: 'Сначала флорист должен собрать букет' };
+  if (to === 'assembling' && o.status !== 'new') return { err: 'Заказ уже у флориста. Изменения отправляются со страницы заказа' };
+  return { err: 'Назад по этапам заказ не переносится. Чтобы отменить, откройте заказ' };
+}
+const canMove = (o, to) => !!moveAction(o, to).path;
+/* «Выполнен» — последний шаг, его не отменить: спрашиваем, особенно если не всё оплачено */
+function confirmMove(o) {
+  const left = Math.max(0, (o.price || 0) - (o.paid || 0));
+  return new Promise(res => {
+    let done = false; const fin = v => { if (!done) { done = true; res(v); } };
+    modal({ title: `Заказ №${o.number} выполнен?`, body: `<p>${esc(o.name)} · ${esc(itemsText(o))}</p>${o.pay !== 'Оплачено' ? `<div class="alert bad" style="margin-top:10px"><b>Не оплачено: осталось получить ${money(left)}</b>Оплату можно отметить и после выполнения — на странице заказа.</div>` : ''}`,
+      actions: [{ label: 'Нет', onClick: async () => fin(false) }, { label: 'Да, выполнен', cls: 'pri', onClick: async () => fin(true) }], onClose: () => fin(false) });
+  });
+}
+/* Перетаскивание карточек мышью и пальцем (pointer events). Палец: удержание 0,3 с, иначе это прокрутка.
+   Подсвечиваем только колонки, куда переход разрешён. Esc — отмена. */
+function bindBoardDnd(root, getOrder, onDrop, { cards = '.cols .oc', box = '#cols', can = canMove, locked = o => ['done', 'cancelled'].includes(o.status) } = {}) {
+  let st = null, st_auto = 0;
+  const cols = () => $$('.col[data-s]', root);
+  const colAt = (x, y) => document.elementFromPoint(x, y)?.closest('.col[data-s]');
+  const finish = drop => {
+    if (!st) return;
+    const { card, ghost, o, over, started, home } = st; st = null; S.dragging = false;
+    clearTimeout(card._lp); clearInterval(st_auto); if (ghost) ghost.parentNode?.removeChild(ghost);
+    card.classList.remove('dragging'); document.body.classList.remove('dnd');
+    cols().forEach(c => c.classList.remove('drop-ok', 'drop-no', 'over', 'home'));
+    if (started) { card.dataset.dragged = '1'; setTimeout(() => { delete card.dataset.dragged; }, 50); }
+    if (drop && started && over && over.dataset.s !== home) onDrop([o, over.dataset.s]);
+  };
+  const begin = () => {
+    const r = st.card.getBoundingClientRect();
+    st.ghost = st.card.cloneNode(true); st.ghost.classList.add('ghost'); st.ghost.style.width = r.width + 'px';
+    st.dx = st.x0 - r.left; st.dy = st.y0 - r.top; document.body.appendChild(st.ghost);
+    st.card.classList.add('dragging'); document.body.classList.add('dnd'); st.started = true; S.dragging = true;
+    const home = st.card.closest('.col[data-s]')?.dataset.s;
+    st.home = home;
+    cols().forEach(c => c.classList.add(c.dataset.s === home ? 'home' : can(st.o, c.dataset.s) ? 'drop-ok' : 'drop-no'));
+    if (navigator.vibrate && st.touch) navigator.vibrate(15);
+    // у края экрана страница сама прокручивается (на телефоне колонки идут друг под другом)
+    st_auto = setInterval(() => { if (!st?.started) return; const y = st.ly, h = innerHeight, d = y < 70 ? -14 : y > h - 70 ? 14 : 0; if (d) { scrollBy(0, d); follow(st.lx, st.ly); } }, 16);
+  };
+  const follow = (x, y) => {
+    st.lx = x; st.ly = y;
+    st.ghost.style.transform = `translate(${x - st.dx}px, ${y - st.dy}px) rotate(1.5deg)`;
+    const c = colAt(x, y); if (c !== st.over) { st.over?.classList.remove('over'); st.over = c; c?.classList.add('over'); }
+    const bx = $(box, root); if (bx) { const b = bx.getBoundingClientRect(); if (x > b.right - 40) bx.scrollLeft += 12; else if (x < b.left + 40) bx.scrollLeft -= 12; }
+  };
+  root.addEventListener('pointerdown', e => {
+    const card = e.target.closest(cards); if (!card || e.button > 0 || st) return;
+    const o = getOrder(card.dataset.id); if (!o || locked(o)) return;
+    st = { card, o, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', id: e.pointerId };
+    if (st.touch) card._lp = setTimeout(() => { if (st && !st.moved) { begin(); follow(st.x0, st.y0); } }, 300);
+  });
+  window.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    const far = Math.hypot(e.clientX - st.x0, e.clientY - st.y0) > 6;
+    if (!st.started) { if (!far) return; if (st.touch) { st.moved = true; clearTimeout(st.card._lp); st = null; return; } begin(); }
+    e.preventDefault(); follow(e.clientX, e.clientY);
+  }, { passive: false });
+  window.addEventListener('touchmove', e => { if (st?.started) e.preventDefault(); }, { passive: false }); // пока тянем — страница не прокручивается
+  window.addEventListener('pointerup', e => { if (st && e.pointerId === st.id) finish(true); });
+  window.addEventListener('pointercancel', () => finish(false));
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && st?.started) finish(false); });
+  root.addEventListener('click', e => { const c = e.target.closest(cards); if (c?.dataset.dragged) { e.preventDefault(); e.stopPropagation(); } }, true);
+  root.addEventListener('contextmenu', e => { if (st) e.preventDefault(); });
+  root.addEventListener('dragstart', e => { if (e.target.closest?.(cards)) e.preventDefault(); }); // встроенное перетаскивание ссылки мешает нашему // долгое нажатие на телефоне — не меню ссылки
+}
 /* Заказы из Kaspi: пока открыта доска, раз в 2 минуты спрашиваем сервер, нет ли новых. Запрос в фоне — доска не ждёт.
    Если площадка не подключена, до следующего входа больше не спрашиваем. */
 function kaspiTick(reload, force = false) {
@@ -801,6 +894,28 @@ pages.new = async () => {
   if (pre.items || pre.name) { st.tags = {}; paint(); }
 };
 
+/* Этапы заказа: где он сейчас, когда прошёл каждый шаг (из истории) и что дальше */
+function orderSteps(o, events = []) {
+  const pickup = o.delivery === 'pickup';
+  const steps = [['new', 'Принят'], ['assembling', 'Сборка'], ['ready', 'Собран'], ...(pickup ? [] : [['delivery', 'В доставке']]), ['done', pickup ? 'Выдан' : 'Доставлен']];
+  const last = (f) => events.filter(f).map(e => e.at).sort().pop();
+  const when = {
+    new: last(e => e.kind === 'created' || (e.kind === 'status' && /→ Принят/.test(e.text))),
+    assembling: last(e => e.kind === 'send'), ready: last(e => e.kind === 'complete'),
+    delivery: last(e => e.kind === 'status' && /→ Доставка/.test(e.text)), done: last(e => e.kind === 'status' && /→ Выполнен/.test(e.text)),
+  };
+  const acked = when.assembling && last(e => e.kind === 'ack' && e.at >= when.assembling);
+  const cancelled = o.status === 'cancelled';
+  // у отменённого показываем, до какого шага дошли
+  const reached = cancelled ? Math.max(0, ...steps.map(([k], i) => (when[k] ? i : 0))) : steps.findIndex(([k]) => k === o.status);
+  const NEXT = { new: 'отправить флористу', assembling: o.unread ? 'флорист должен прочитать заказ' : 'флорист собирает букет', ready: pickup ? 'выдать клиенту' : 'передать в доставку', delivery: 'отметить «Доставлен»' };
+  const day = d => new Date(d).toLocaleDateString('ru-RU', { timeZone: TZ });
+  const t = at => at ? new Date(at).toLocaleString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit', ...(day(at) !== day(Date.now()) ? { day: 'numeric', month: 'short' } : {}) }) : '';
+  return `<nav class="steps${cancelled ? ' off' : ''}" aria-label="Этапы заказа"><ol>${steps.map(([k, l], i) => {
+    const st = i < reached || (i === reached && (o.status === 'done' || cancelled)) ? 'past' : i === reached ? 'now' : 'next';
+    return `<li class="${st}" data-step="${k}"${st === 'now' ? ' aria-current="step"' : ''}><span class="dot" aria-hidden="true">${st === 'past' ? '✓' : i + 1}</span><span class="sl">${l}</span><span class="st">${st === 'next' ? '' : esc(t(when[k]))}${k === 'assembling' && st !== 'next' && acked ? `<span class="muted"> · прочитал ${esc(t(acked))}</span>` : ''}</span></li>`;
+  }).join('')}</ol>${cancelled ? '<p class="steps-note cancel">Заказ отменён</p>' : NEXT[o.status] ? `<p class="steps-note">Дальше: ${NEXT[o.status]}</p>` : ''}</nav>`;
+}
 /* ---------- карточка заказа (менеджер) ---------- */
 /* Готовые сообщения в WhatsApp: текст подставляется, менеджер только нажимает «Отправить» */
 function contactCard(o) {
@@ -875,7 +990,7 @@ pages.order = async (id, my) => {
     const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
+      ${orderSteps(o, d.events)}${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
         <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">профиль и история</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
         ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', `${esc(o.recipient_name)}${o.recipient_id ? ` · <a href="#recipient/${o.recipient_id}">профиль</a>` : ''}`) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
         ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
@@ -966,23 +1081,39 @@ pages.order = async (id, my) => {
 };
 
 /* ---------- флорист: очередь и сборка ---------- */
+/* Канбан флориста: «Новые» (не прочитаны) → «Собираю» → «Собран». На телефоне колонки листаются вбок.
+   Перетащить в «Собираю» = «Прочитал» (если заказ пришёл впервые; изменения сначала читаем на странице заказа).
+   В «Собран» — только через проверку 4 из 4: открываем заказ на проверке. */
+const FCOLS = [['new', 'Новые'], ['work', 'Собираю'], ['ready', 'Собран']];
+const fcol = o => (o.status === 'ready' ? 'ready' : o.unread ? 'new' : 'work');
+function fcardHtml(o) {
+  return `<a class="fcard" href="#work/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
+      <div class="fwhat">${esc(itemsText(o))}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
+      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? (o.ack_rev ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : '<span class="badge b-new">Новый</span>') : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`;
+}
+const floristMove = (o, to) => (fcol(o) === 'new' && to === 'work') || (fcol(o) === 'work' && to === 'ready');
 pages.assembly = async (_, my) => {
-  let tab = 'todo', orders = [];
-  view().innerHTML = `<div id="head"></div><div class="fl" style="margin:0"><div class="chips" id="tabs" style="margin-bottom:14px"></div><div id="list">${skeleton(3)}</div></div>`;
+  let orders = [];
+  view().innerHTML = `<div id="head"></div><div class="chips fjump" id="tabs"></div><p class="small muted dnd-hint">Перетащите карточку дальше: в «Собираю» — принять заказ, в «Собран» — проверка 4 из 4.</p><div class="fcols" id="fcols">${skeleton(3)}</div>`;
   const draw = () => {
-    const todo = orders.filter(o => o.status === 'assembling'), done = orders.filter(o => o.status === 'ready');
+    const by = k => orders.filter(o => fcol(o) === k), todo = orders.filter(o => o.status === 'assembling');
     setCount('assembly', todo.length);
     const late = todo.filter(o => minsLeft(o) < 0).length;
     $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}${late ? ` · опаздывают: ${late}` : ''}` : 'Всё собрано');
-    $('#tabs').innerHTML = [['todo', `К сборке (${todo.length})`], ['done', `Собраны (${done.length})`]].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('');
-    const list = tab === 'todo' ? todo : done;
-    $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
-      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(itemsText(o))}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
-      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
-      : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
+    $('#tabs').innerHTML = FCOLS.map(([k, l]) => `<button class="chip" data-t="${k}">${l} (${by(k).length})</button>`).join('');
+    $('#fcols').innerHTML = FCOLS.map(([k, l]) => `<section class="col fcol" data-s="${k}" id="fc-${k}" aria-label="${l}"><h3>${l} <span class="n">${by(k).length}</span></h3>${by(k).map(fcardHtml).join('')
+      || `<p class="muted small" style="padding:6px">${k === 'new' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : k === 'work' ? 'Перетащите сюда новый заказ — или откройте его и нажмите «Прочитал».' : 'Собранных пока нет.'}</p>`}</section>`).join('');
   };
-  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
-  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my)) return; S.today = r.today; orders = r.orders; draw(); };
+  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'), box = $('#fcols'), c = b && $('#fc-' + b.dataset.t); if (c) box.scrollTo({ left: c.offsetLeft - box.firstElementChild.offsetLeft, behavior: 'smooth' }); };
+  bindBoardDnd(view(), id => orders.find(o => o.id === id), async ([o, to]) => {
+    if (!floristMove(o, to)) { toast(to === 'ready' ? 'Сначала примите заказ: перетащите в «Собираю»' : 'Назад заказ не переносится', 'bad'); return; }
+    if (to === 'ready') { toast('Проверьте букет: отметьте 4 из 4 и нажмите «Букет собран»'); go('work/' + o.id); return; }
+    if (o.ack_rev) { toast('Заказ изменили — прочитайте изменения', 'bad'); go('work/' + o.id); return; }
+    try { await api('POST', `/orders/${o.id}/ack`, { rev: o.sent_rev }); toast(`№${o.number}: принят в работу`, 'good'); }
+    catch (e) { toast(errMsg(e), 'bad'); }
+    await load().catch(() => {});
+  }, { cards: '.fcols .fcard', box: '#fcols', can: floristMove, locked: o => fcol(o) === 'ready' });
+  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my) || S.dragging) return; S.today = r.today; orders = r.orders; draw(); };
   S.pollFn = load; startPoll(load, 8000); await load();
 };
 const CHECKS = ['Состав и количество совпадают с заказом', 'Упаковка выбрана как в заказе', 'Открытка вложена, текст проверен', 'Цветы свежие, без повреждений'];
