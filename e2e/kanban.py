@@ -69,7 +69,7 @@ with sync_playwright() as p:
     check("подсказка про перетаскивание", "можно перетащить" in mg.inner_text(".dnd-hint"))
     # 0) неоплаченные подсвечены красным, фильтр «Не оплачено»
     info = mg.evaluate("""() => [...document.querySelectorAll('.cols .oc')].map(c => ({n: c.querySelector('.num').textContent, debt: c.classList.contains('debt'), hot: c.classList.contains('hot'), stripe: getComputedStyle(c).borderLeftWidth, badge: [...c.querySelectorAll('.badge')].map(b => b.textContent).join('|')}))""")
-    bad = [i for i in info if ("Не оплачено" in i["badge"] or "Доплатить" in i["badge"]) != i["debt"]]
+    bad = [i for i in info if ("Не оплачено" in i["badge"] or "Предоплата" in i["badge"]) != i["debt"]]
     check("неоплаченные карточки — с красной полосой, оплаченные — без", any(i["debt"] for i in info) and not bad and all(i["stripe"] == "4px" for i in info if i["debt"]), bad or info)
     check("в карточке видно, сколько получить", all("₸" in i["badge"] for i in info if i["debt"]), [i["badge"] for i in info if i["debt"]])
     n_debt = sum(i["debt"] for i in info)
@@ -101,6 +101,16 @@ with sync_playwright() as p:
     # 4) обычный клик по карточке по-прежнему открывает заказ
     card(mg, 1004).click(); mg.wait_for_selector("#ofocus")
     check("клик без перетаскивания открывает заказ", "#order/" in mg.url, mg.url)
+    steps = lambda: mg.evaluate("[...document.querySelectorAll('.steps li')].map(l => l.dataset.step + ':' + l.className)")
+    check("этапы: новый заказ — шаг «Принят» текущий", steps()[:2] == ["new:now", "assembling:next"], steps())
+    check("этапы: подсказка что дальше", "Дальше: отправить флористу" in mg.inner_text(".steps"))
+    mg.goto(BASE + "/#board"); mg.wait_for_selector("#cols .oc"); card(mg, 1006).click(); mg.wait_for_selector(".steps")
+    st = steps()
+    check("этапы: выполненный заказ — все шаги пройдены, со временем", all(x.endswith(":past") for x in st) and mg.locator(".steps li.past .st").first.inner_text().strip() != "", st)
+    mg.goto(BASE + "/#board"); mg.wait_for_selector("#cols .oc"); card(mg, 1003).click(); mg.wait_for_selector(".steps")
+    check("этапы: самовывоз — без шага «В доставке», последний «Выдан»", "delivery" not in str(steps()) and "Выдан" in mg.inner_text(".steps"), mg.inner_text(".steps"))
+    check("этапы: отправленный — время отправки флористу", steps()[1] == "assembling:now" and mg.locator(".steps li.now .st").inner_text().strip() != "", steps())
+    mg.screenshot(path=f"{OUT}/steps.png", clip={"x": 230, "y": 0, "width": 1270, "height": 330})
     # 5) телефон: удержание и перетаскивание пальцем
     ph = b.new_page(**p.devices["iPhone 13"]); ph.on("pageerror", lambda e: errs.append(str(e)))
     demo(ph, "manager"); ph.wait_for_selector("#cols .oc")

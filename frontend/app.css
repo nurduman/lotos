@@ -398,3 +398,19 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .col-debt{margin:-4px 6px 10px;font-size:12.5px;font-weight:600;color:var(--coral)}
 .debt-sum{color:var(--coral);font-weight:600}
 .chip-debt.on{background:var(--coral);border-color:var(--coral);color:#fff}
+/* Этапы заказа */
+.steps{background:#fff;border:1px solid var(--line2);border-radius:var(--r);padding:14px 16px 10px;margin-bottom:14px}
+.steps ol{list-style:none;margin:0;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
+.steps li{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:3px;min-width:0}
+.steps li:not(:first-child)::before{content:"";position:absolute;top:13px;right:calc(50% + 17px);width:calc(100% - 28px);height:2px;background:var(--line2)}
+.steps li.past::before,.steps li.now::before{background:var(--ok)}
+.steps .dot{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--bg,#f4f1ec);color:var(--muted);border:2px solid var(--line2);position:relative}
+.steps li.past .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+.steps li.now .dot{background:#fff;border-color:var(--ok);color:var(--ok);box-shadow:0 0 0 4px var(--okbg)}
+.steps .sl{font-size:13px;font-weight:600}
+.steps li.next .sl{color:var(--muted);font-weight:500}
+.steps .st{font-size:12px;color:var(--muted);min-height:15px}
+.steps-note{margin:8px 0 0;font-size:13px;color:var(--muted);text-align:center}
+.steps-note.cancel{color:var(--coral);font-weight:600}
+.steps.off li .dot{filter:grayscale(1);opacity:.7}
+@media (max-width:600px){.steps{padding:12px 8px 8px}.steps .sl{font-size:11.5px}.steps .st{font-size:10.5px}.steps .st .muted{display:none}.steps li:not(:first-child)::before{right:calc(50% + 15px);width:calc(100% - 24px)}}

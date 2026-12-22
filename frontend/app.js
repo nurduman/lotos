@@ -676,7 +676,7 @@ function orderCard(o, withDay) {
   if (o.overdue) flags.push('<span class="badge b-alert">Просрочен</span>');
   if (o.delivery === 'pickup') flags.push('<span class="badge b-pickup">Самовывоз</span>');
   const debt = isDebt(o), left = debtLeft(o);
-  if (debt) flags.push(`<span class="badge b-unpaid">${o.pay === 'Предоплата' ? `Доплатить ${money(left)}` : `Не оплачено${left ? ' · ' + money(left) : ''}`}</span>`);
+  if (debt) flags.push(`<span class="badge b-unpaid">${o.pay === 'Предоплата' ? esc(payText(o)) : `Не оплачено · ${money(left)}`}</span>`);
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
   return `<a class="oc${debt ? ' debt' : ''}${debt && ['delivery', 'done'].includes(o.status) ? ' hot' : ''}" href="#order/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
     <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
@@ -894,6 +894,28 @@ pages.new = async () => {
   if (pre.items || pre.name) { st.tags = {}; paint(); }
 };
 
+/* Этапы заказа: где он сейчас, когда прошёл каждый шаг (из истории) и что дальше */
+function orderSteps(o, events = []) {
+  const pickup = o.delivery === 'pickup';
+  const steps = [['new', 'Принят'], ['assembling', 'Сборка'], ['ready', 'Собран'], ...(pickup ? [] : [['delivery', 'В доставке']]), ['done', pickup ? 'Выдан' : 'Доставлен']];
+  const last = (f) => events.filter(f).map(e => e.at).sort().pop();
+  const when = {
+    new: last(e => e.kind === 'created' || (e.kind === 'status' && /→ Принят/.test(e.text))),
+    assembling: last(e => e.kind === 'send'), ready: last(e => e.kind === 'complete'),
+    delivery: last(e => e.kind === 'status' && /→ Доставка/.test(e.text)), done: last(e => e.kind === 'status' && /→ Выполнен/.test(e.text)),
+  };
+  const acked = when.assembling && last(e => e.kind === 'ack' && e.at >= when.assembling);
+  const cancelled = o.status === 'cancelled';
+  // у отменённого показываем, до какого шага дошли
+  const reached = cancelled ? Math.max(0, ...steps.map(([k], i) => (when[k] ? i : 0))) : steps.findIndex(([k]) => k === o.status);
+  const NEXT = { new: 'отправить флористу', assembling: o.unread ? 'флорист должен прочитать заказ' : 'флорист собирает букет', ready: pickup ? 'выдать клиенту' : 'передать в доставку', delivery: 'отметить «Доставлен»' };
+  const day = d => new Date(d).toLocaleDateString('ru-RU', { timeZone: TZ });
+  const t = at => at ? new Date(at).toLocaleString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit', ...(day(at) !== day(Date.now()) ? { day: 'numeric', month: 'short' } : {}) }) : '';
+  return `<nav class="steps${cancelled ? ' off' : ''}" aria-label="Этапы заказа"><ol>${steps.map(([k, l], i) => {
+    const st = i < reached || (i === reached && (o.status === 'done' || cancelled)) ? 'past' : i === reached ? 'now' : 'next';
+    return `<li class="${st}" data-step="${k}"${st === 'now' ? ' aria-current="step"' : ''}><span class="dot" aria-hidden="true">${st === 'past' ? '✓' : i + 1}</span><span class="sl">${l}</span><span class="st">${st === 'next' ? '' : esc(t(when[k]))}${k === 'assembling' && st !== 'next' && acked ? `<span class="muted"> · прочитал ${esc(t(acked))}</span>` : ''}</span></li>`;
+  }).join('')}</ol>${cancelled ? '<p class="steps-note cancel">Заказ отменён</p>' : NEXT[o.status] ? `<p class="steps-note">Дальше: ${NEXT[o.status]}</p>` : ''}</nav>`;
+}
 /* ---------- карточка заказа (менеджер) ---------- */
 /* Готовые сообщения в WhatsApp: текст подставляется, менеджер только нажимает «Отправить» */
 function contactCard(o) {
@@ -968,7 +990,7 @@ pages.order = async (id, my) => {
     const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
+      ${orderSteps(o, d.events)}${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
         <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">профиль и история</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
         ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', `${esc(o.recipient_name)}${o.recipient_id ? ` · <a href="#recipient/${o.recipient_id}">профиль</a>` : ''}`) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
         ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
