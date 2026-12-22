@@ -114,7 +114,9 @@ with sync_playwright() as p:
     mg.screenshot(path=f"{OUT}/new_order_addr.png", full_page=True)
     mg.click("#save-send"); mg.wait_for_selector("#details", timeout=15000)
     det = norm(mg.inner_text("#details"))
-    check("в заказе — полный адрес", "Алматы, Абая проспект, 10/1, подъезд 2, этаж 5, кв. 12, домофон 12К" in det, det[:500])
+    facts = [norm(f).replace("\n", " ") for f in mg.locator(".addr-facts span").all_inner_texts()]
+    check("в заказе — улица и дом крупно, подъезд, этаж, квартира, домофон отдельно",
+          "Абая проспект, 10/1" in norm(mg.inner_text(".addr-main")) and facts == ["Подъезд 2", "Этаж 5", "Квартира 12", "Домофон 12К"], (det[:300], facts))
     link = mg.get_attribute("#details a[href*='2gis.kz']", "href") or ""
     check("ссылка «на карте 2GIS» для курьера", link.startswith("https://2gis.kz/almaty/search/"), link)
     oid = mg.url.split("/")[-1]
@@ -122,7 +124,7 @@ with sync_playwright() as p:
     mg.click('[data-act="edit"]'); mg.wait_for_selector("#ap-floor")
     check("в правке части адреса подставлены", (mg.input_value("#ap-street"), mg.input_value("#ap-apt"), mg.input_value("#ap-intercom")) == ("Абая проспект", "12", "12К"))
     mg.fill("#ap-floor", "7"); mg.click("#save")
-    check("правка этажа сохранилась и попала в историю", wait_text(mg, "#details", "этаж 7") and wait_text(mg, ".tl", "Адрес"))
+    check("правка этажа сохранилась и попала в историю", wait_text(mg, ".addr-facts", "7") and wait_text(mg, ".tl", "Адрес"))
 
     # история студии: «уже возили» с квартирой
     mg.goto(BASE + f"/?n={uuid.uuid4().hex[:4]}#new"); mg.wait_for_selector("#ap-street")

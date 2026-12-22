@@ -761,6 +761,28 @@ function timeline(events) {
   const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус', question: 'Вопрос флориста', answer: 'Ответ менеджера' };
   return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(['question', 'answer'].includes(e.kind) ? ICON[e.kind] : e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['question', 'answer'].includes(e.kind) ? `<div class="qa-text">${esc(e.text)}</div>` : ''}${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
 }
+/* Главное о заказе одной строкой: когда, куда, что, сколько осталось получить. Плитка ведёт к своему разделу */
+function orderFocus(o) {
+  const left = Math.max(0, o.price - o.paid), p = o.addr_parts || {};
+  const where = o.delivery === 'pickup' ? 'Самовывоз из студии' : p.street ? [p.street, p.house].filter(Boolean).join(', ') : o.addr || 'Адрес не указан';
+  const pay = o.status === 'cancelled' ? '' : o.pay === 'Оплачено' ? 'Оплачено полностью' : `Осталось ${money(left)}`;
+  const tile = (jump, label, value, extra = '', cls = '') => `<button type="button" class="ftile ${cls}" data-jump="${jump}"><span class="ftile-l">${label}</span><span class="ftile-v">${value}</span>${extra}</button>`;
+  return `<div class="ofocus" id="ofocus">
+    ${tile('s-delivery', 'Когда', `${esc(fmtDay(o.due_date))}, ${o.due_time}`, dueBadge(o))}
+    ${tile('s-delivery', o.delivery === 'pickup' ? 'Получение' : 'Куда', esc(where), o.delivery !== 'pickup' && (p.apt || p.entrance) ? `<span class="ftile-s">${esc([p.entrance && 'подъезд ' + p.entrance, p.apt && (p.kind === 'office' ? 'офис ' : 'кв. ') + p.apt].filter(Boolean).join(', '))}</span>` : '', o.delivery !== 'pickup' && !o.addr ? 'is-bad' : '')}
+    ${tile('s-bouquet', 'Букет', esc(itemsText(o) || '—'), '', 'clamp')}
+    ${tile('payment', 'Оплата', esc(pay || '—'), payBadge(o), o.status !== 'cancelled' && o.pay !== 'Оплачено' ? 'is-due' : '')}
+  </div>`;
+}
+/* Адрес для курьера: главная строка крупно, подъезд/этаж/квартира/домофон — отдельными плашками */
+function addrView(o) {
+  if (!o.addr) return '';
+  const p = o.addr_parts || {}, slug = p.city === 'Астана' ? 'astana' : 'almaty';
+  const map = `<a class="btn sm" href="https://2gis.kz/${slug}/search/${encodeURIComponent(o.addr)}" target="_blank" rel="noopener">на карте 2GIS</a>`;
+  if (!p.street) return `${esc(o.addr)} ${map}`;
+  const facts = [['Подъезд', p.entrance], ['Этаж', p.floor], [p.kind === 'office' ? 'Офис' : 'Квартира', p.apt], ['Домофон', p.intercom]].filter(([, v]) => v);
+  return `<div class="addr-main">${esc([p.street, p.house].filter(Boolean).join(', '))}<span class="muted small"> · ${esc([p.city, p.kind === 'house' ? 'частный дом' : p.kind === 'office' ? 'офис' : ''].filter(Boolean).join(', '))}</span></div>${facts.length ? `<div class="addr-facts">${facts.map(([l, v]) => `<span><small>${l}</small><b>${esc(v)}</b></span>`).join('')}</div>` : ''}<div style="margin-top:8px">${map}</div>`;
+}
 pages.order = async (id, my) => {
   let d = null, editing = false;
   const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing && !$('#ans')?.value) draw(); };
@@ -787,22 +809,24 @@ pages.order = async (id, my) => {
     if (o.status === 'cancelled') acts.push(['restore', 'Вернуть в работу', 'pri']);
     if (!closed) acts.push(['edit', 'Изменить', ''], ['cancel', 'Отменить заказ', 'danger']);
     const kv = (k, v) => `<dt>${k}</dt><dd>${v || '<span class="muted">—</span>'}</dd>`;
-    const grp = (title, rows) => `<h3 class="kv-h">${title}</h3><dl class="kv">${rows}</dl>`;
+    const SN = { client: 1, recipient: 2, delivery: 3, bouquet: 4 };
+    const osect = (id, title, rows) => `<section class="card osect" id="s-${id}" aria-labelledby="h-${id}"><h2 id="h-${id}"><span class="sn" aria-hidden="true">${SN[id]}</span>${title}</h2><dl class="kv">${rows}</dl></section>`;
     const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${alerts}<div class="two"><div class="stack"><div class="card" id="details"><h2>Детали</h2>
-        ${grp('Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)))}
-        ${grp('Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', phoneLink(o.recipient_phone)) : kv('Кто', 'Сам заказчик'))}
-        ${grp(DELIVERY_RU[o.delivery] || 'Получение', kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time}`) + (o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', o.addr ? `${esc(o.addr)} <a class="small" href="https://2gis.kz/${(o.addr_parts || {}).city === 'Астана' ? 'astana' : 'almaty'}/search/${encodeURIComponent(o.addr)}" target="_blank" rel="noopener">на карте 2GIS</a>` : '')) + kv('Комментарий', esc(o.comment)))}
-        ${grp('Букет', (o.lines?.length ? kv('Со склада', `<ul class="lines-list">${o.lines.map(x => `<li><span>${esc(x.name)} × ${x.qty} ${esc(x.unit)}</span><span class="muted">${x.price ? money(x.price * x.qty) : ''}</span></li>`).join('')}</ul><div class="muted small">По ценам склада: ${money(o.lines_total)}${o.stock_done ? ' · списано со склада' : ' · спишется, когда букет соберут'}</div>`) : '') + kv(o.lines?.length ? 'Описание' : 'Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', o.card ? `<span class="card-text">${esc(o.card)}</span>` : ''))}</div>
-        <div class="card" id="payment"><div class="row between wrap"><h2 style="margin:0">Оплата</h2>${payBadge(o)}</div>
+      ${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
+        <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
+        ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
+        ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
+        ${osect('bouquet', 'Букет', (o.lines?.length ? kv('Со склада', `<ul class="lines-list">${o.lines.map(x => `<li><span>${esc(x.name)} × ${x.qty} ${esc(x.unit)}</span><span class="muted">${x.price ? money(x.price * x.qty) : ''}</span></li>`).join('')}</ul><div class="muted small">По ценам склада: ${money(o.lines_total)}${o.stock_done ? ' · списано со склада' : ' · спишется, когда букет соберут'}</div>`) : '') + kv(o.lines?.length ? 'Описание' : 'Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', o.card ? `<span class="card-text">${esc(o.card)}</span>` : ''))}</div>
+        <div class="card osect" id="payment"><div class="row between wrap"><h2 style="margin:0"><span class="sn" aria-hidden="true">5</span>Оплата</h2>${payBadge(o)}</div>
           <dl class="kv" style="margin-top:12px">${kv('Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}</dl>
           ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div>
         ${o.status !== 'cancelled' ? contactCard(o) : ''}</div>
         <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
     view().onclick = e => {
       const q = e.target.closest('[data-quick]'); if (q) { $('#ans').value = q.dataset.quick; $('#ans').focus(); return; }
+      const j = e.target.closest('[data-jump]'); if (j) { const t = $('#' + j.dataset.jump); t?.scrollIntoView({ behavior: 'smooth', block: 'start' }); t?.classList.add('flash'); setTimeout(() => t?.classList.remove('flash'), 1200); return; }
       const b = e.target.closest('[data-act]'); if (!b) return;
       const a = b.dataset.act;
       if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
@@ -834,8 +858,8 @@ pages.order = async (id, my) => {
   const startEdit = () => {
     editing = true; const o = d.order, notifyable = ['assembling', 'ready'].includes(o.status) && o.sent_rev > 0;
     const vals = { ...o, phone: fmtPhone(o.phone), recipient_phone: fmtPhone(o.recipient_phone) };
-    $('#payment')?.classList.add('hide');
-    $('#details').innerHTML = `<h2>Изменить заказ</h2>${orderFormHtml(vals, { edit: true })}
+    $('#payment')?.classList.add('hide'); $('#ofocus')?.classList.add('hide');
+    $('#details').className = 'card'; $('#details').innerHTML = `<h2>Изменить заказ</h2>${orderFormHtml(vals, { edit: true })}
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
       <div id="stale"></div>
       <div class="form-actions"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
