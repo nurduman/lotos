@@ -467,6 +467,16 @@ async def fin_export(c: Ctx):
 
 
 # ---------------- закуп при приходе на склад ----------------
+async def stock_purchase_total(c: Ctx, reason: str, positions: int, cost):
+    """Сумма накладной целиком — один расход «Закуп цветов» (без суммы — расход не создаётся)."""
+    amount = fin.parse_amount(cost) if cost not in (None, "", 0, "0") else None
+    if cost not in (None, "", 0, "0") and amount is None:
+        raise ApiError(422, "validation", "Сумма накладной — число больше нуля", {"cost": "Введите сумму"})
+    if amount:
+        await repo_fin.add_entry(c.s, c.tid, c.user, kind="expense", category="Закуп цветов", amount=amount, day=c.today.isoformat(),
+                                 account="Наличные", note=f"{reason}: {positions} поз.", source="stock")
+
+
 async def stock_purchase(c: Ctx, item_name: str, qty: int, unit: str, cost):
     amount = fin.parse_amount(cost) if cost not in (None, "", 0, "0") else None
     if cost not in (None, "", 0, "0") and amount is None:

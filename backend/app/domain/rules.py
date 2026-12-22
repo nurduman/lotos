@@ -18,7 +18,7 @@ OPEN_STATUSES = ("new", "assembling", "ready", "delivery")
 LABELS = {
     "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
-    "items": "Состав", "pack": "Упаковка", "card": "Открытка", "comment": "Комментарий",
+    "items": "Состав", "pack": "Упаковка", "services": "Услуги", "card": "Открытка", "comment": "Комментарий",
     "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
     "bonus_used": "Оплачено бонусами",
 }
@@ -33,7 +33,7 @@ CITIES = {"Алматы": (76.9286, 43.2567), "Астана": (71.4704, 51.1605)
 ADDR_KINDS = {"flat": "Квартира", "house": "Частный дом", "office": "Офис", "other": "Другое"}
 ADDR_PARTS = {"city": 40, "street": 120, "house": 20, "entrance": 10, "floor": 10, "apt": 20, "intercom": 20, "kind": 10}
 
-MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 500, "comment": 300}
+MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "services": 200, "card": 500, "comment": 300}
 
 
 def normalize_phone(raw: str) -> str | None:
@@ -110,7 +110,7 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
                 errors[k] = f"Слишком длинно (максимум {MAXLEN[k]} символов)"
             else:
                 clean[k] = v
-    for k in ("recipient_name", "pack", "card", "comment"):
+    for k in ("recipient_name", "pack", "services", "card", "comment"):
         if has(k):
             v = str(data[k]).strip()
             if len(v) > MAXLEN[k]:
@@ -283,8 +283,9 @@ def lines_text(lines) -> str:
 
 
 def lines_total(lines) -> int:
-    """Сумма состава по ценам склада, зафиксированным при сохранении заказа (тенге, целое)."""
-    return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (lines or []))
+    """Цена букета по цветам: цены склада, зафиксированные при сохранении заказа (тенге, целое).
+    Материалы (упаковка, лента, коробка) списываются со склада, но в цену не входят — решение владельца студии."""
+    return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (lines or []) if x.get("kind") != "material")
 
 
 def clean_channels(raw) -> tuple[list[str] | None, str | None]:
@@ -555,3 +556,13 @@ def price_vs_lines(sale: int, lines_sum: int) -> dict | None:
         return None
     pct = ((Decimal(sale) - Decimal(lines_sum)) * 100 / Decimal(lines_sum)).quantize(Decimal("0.1"), ROUND_HALF_UP)
     return {"diff": int(sale) - int(lines_sum), "pct": float(pct)}
+
+
+def florist_checks(o: dict) -> list[str]:
+    """Проверка флориста перед «Собран» — только то, что есть в этом заказе.
+    Открытку подписывает и вкладывает менеджер при передаче курьеру, поэтому её здесь нет."""
+    checks = ["Состав и количество совпадают с заказом"]
+    if (o.get("pack") or "").strip() or any(x.get("kind") == "material" for x in o.get("lines") or []):
+        checks.append("Упаковка и материалы как в заказе")
+    checks.append("Цветы свежие, без повреждений")
+    return checks

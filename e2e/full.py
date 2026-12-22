@@ -108,7 +108,9 @@ with sync_playwright() as p:
     no_hscroll(fg, "экран сборки (телефон)")
     fg.screenshot(path=OUT + "21_florist_work_unread.png")
     fg.click("#ack"); fg.wait_for_selector('[data-i="0"]:not([disabled])')
-    for i in range(4):
+    n_checks = fg.locator("[data-i]").count()
+    check("проверка — только пункты этого заказа (без открытки)", n_checks in (2, 3) and "Открытка" not in fg.inner_text(".fl"), n_checks)
+    for i in range(n_checks):
         fg.check(f'[data-i="{i}"]')
     done = fg.locator("#done")
     check("после чек-листа кнопка активна", done.is_enabled())

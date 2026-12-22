@@ -50,7 +50,7 @@ def test_parallel_assembly_writes_off_exactly_once_and_reports_shortage(server):
     it = _item(d, "Пион", 10, 2000)
     orders = [_order(server, d, items="", lines=[{"item_id": it["id"], "qty": 8}], price=16000, confirm_duplicate=True).json()["order"] for _ in range(2)]
     revs = [_to_assembly(d, fl, o["id"]) for o in orders]
-    done = lambda i: fl.post(f"/api/orders/{orders[i % 2]['id']}/complete", {"rev": revs[i % 2], "checklist": [True] * 4})
+    done = lambda i: fl.post(f"/api/orders/{orders[i % 2]['id']}/complete", {"rev": revs[i % 2], "checklist": fl.checks(orders[i % 2]['id'])})
     rs = _par(done, 4)  # каждый заказ — дважды, параллельно
     assert sorted(r.status_code for r in rs) == [200, 200, 409, 409], [r.text[:120] for r in rs]
     assert _qty(d, it["id"]) == 0
@@ -115,7 +115,7 @@ def test_finance_counts_money_from_orders_exactly(server):
     def finish(o):
         _, fl = _staff(server, d, "florist")
         rev = _to_assembly(d, fl, o["id"])
-        fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": [True] * 4}, expect=200)
+        fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
         d.post(f"/api/orders/{o['id']}/status", {"status": "done"}, expect=200)
     for o in (a, b):
         finish(o)

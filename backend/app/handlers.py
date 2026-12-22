@@ -84,6 +84,7 @@ def order_view(o: dict, role: str) -> dict:
     # «флорист не знает об изменениях» — только если менялось то, что важно для сборки (не телефон и не оплата)
     o["unsent"] = o["sent_rev"] > 0 and o.pop("florist_unsent", 0) > 0 and in_work
     o["changed"] = o["edits"] > 0
+    o["checks"] = rules.florist_checks(o)
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
         for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at",
@@ -273,6 +274,8 @@ async def orders_list(c: Ctx):
         date_val, overdue = today.isoformat(), True
     elif d == "tomorrow":
         date_val = (today + timedelta(days=1)).isoformat()
+    elif d == "after":  # послезавтра
+        date_val = (today + timedelta(days=2)).isoformat()
     elif d != "all":
         if not rules.parse_date(d):
             raise ApiError(422, "validation", "Неверная дата", {"date": "Формат ГГГГ-ММ-ДД"})
@@ -341,7 +344,7 @@ async def _resolve_lines(c: Ctx, clean: dict, errors: dict) -> None:
         if not it:
             errors["lines"] = "Позиции нет на складе — выберите из списка"
             return
-        out.append({"item_id": it["id"], "name": it["name"], "unit": it["unit"], "qty": x["qty"], "price": it["price"]})
+        out.append({"item_id": it["id"], "name": it["name"], "unit": it["unit"], "qty": x["qty"], "price": it["price"], "kind": it["kind"]})
     clean["lines"] = out
 
 
@@ -558,11 +561,11 @@ async def order_complete(c: Ctx):
         raise ApiError(409, "stale", "Заказ только что изменили. Экран обновлён, прочитайте ещё раз.")
     if o["ack_rev"] < o["sent_rev"]:
         raise ApiError(409, "unread", "Сначала нажмите «Прочитал» — в заказе есть изменения")
-    checklist = c.body.get("checklist")
-    if not isinstance(checklist, list) or len(checklist) != 4 or not all(x is True for x in checklist):
-        raise ApiError(422, "validation", "Отметьте все пункты проверки", {"checklist": "Нужно отметить 4 из 4"})
+    checklist, n = c.body.get("checklist"), len(rules.florist_checks(o))
+    if not isinstance(checklist, list) or len(checklist) != n or not all(x is True for x in checklist):
+        raise ApiError(422, "validation", "Отметьте все пункты проверки", {"checklist": f"Нужно отметить {n} из {n}"})
     await repo.set_order(c.s, o["id"], status="ready")
-    text = "Букет собран (проверка 4 из 4)"
+    text = f"Букет собран (проверка {n} из {n})"
     if o["lines"] and not o["stock_done"]:
         text += await _write_off_lines(c, o)
         await repo.set_order(c.s, o["id"], stock_done=True)
@@ -672,6 +675,11 @@ async def order_status(c: Ctx):
         raise ApiError(409, "bad_transition", f"Нельзя перевести из «{rules.STATUS_RU[o['status']]}» в «{rules.STATUS_RU.get(new, '?')}»")
     extra = {"sent_rev": 0, "ack_rev": 0} if new == "new" else {}
     note = ""
+    # открытку подписывает и вкладывает менеджер — подтверждает, когда букет уходит из студии
+    if o["status"] == "ready" and new in ("delivery", "done") and (o.get("card") or "").strip():
+        if c.body.get("card_ok") is not True:
+            raise ApiError(409, "card_check", "Подтвердите, что открытка подписана и вложена в букет")
+        note += ". Открытка вложена"
     if new == "cancelled":
         if o["bonus_used"]:
             # бонусы — клиенту обратно; сумма заказа снова полная, иначе при возобновлении он заплатит меньше
@@ -766,9 +774,9 @@ async def stock_add(c: Ctx):
     except Exception:
         raise ApiError(422, "validation", "Количество — целое число от 0", {"qty": "Введите целое число"})
     unit = (str(c.body.get("unit") or "шт").strip() or "шт")[:10]
-    price = _price(c)
+    price, kind = _price(c), _kind(c.body.get("kind") or "flower")
     try:
-        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price)
+        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price, kind)
     except Conflict:
         raise ApiError(409, "exists", "Такая позиция уже есть на складе", {"name": "Уже есть"})
     return 201, {"item": item}
@@ -786,9 +794,20 @@ def _price(c: Ctx) -> int:
         raise ApiError(422, "validation", "Цена — целое число в тенге", {"price": "Введите целое число от 0"})
 
 
+def _kind(v) -> str:
+    if v not in STOCK_KINDS:
+        raise ApiError(422, "validation", "Тип позиции: цветы или материалы", {"kind": "Выберите тип"})
+    return v
+
+
+STOCK_KINDS = {"flower": "Цветы", "material": "Материалы"}
+
+
 @route("PATCH", "/api/stock/{id}", roles=MANAGER)
 async def stock_set_price(c: Ctx):
-    row = await repo.set_stock_price(c.s, uuid_ok(c.params["id"]), _price(c))
+    price = _price(c) if "price" in c.body else None
+    kind = _kind(c.body["kind"]) if "kind" in c.body else None
+    row = await repo.set_stock_item(c.s, uuid_ok(c.params["id"]), price, kind)
     if not row:
         raise ApiError(404, "not_found", "Позиция не найдена")
     return {"item": row}
@@ -813,6 +832,61 @@ async def stock_receive(c: Ctx):
     from .handlers_fin import stock_purchase  # сумма закупа сразу попадает в расходы
     await stock_purchase(c, row["name"], q, row["unit"], c.body.get("cost"))
     return {"item": row}
+
+
+@route("POST", "/api/stock/receive-batch", roles=MANAGER)
+async def stock_receive_batch(c: Ctx):
+    """Приход по накладной одним действием: количества по многим позициям (и новые позиции) — всё или ничего."""
+    rows, new_rows = c.body.get("rows"), c.body.get("new") or []
+    if not isinstance(rows, list) or not isinstance(new_rows, list) or len(rows) + len(new_rows) > 300:
+        raise ApiError(422, "validation", "Неверный формат накладной")
+    reason = (str(c.body.get("reason") or "").strip() or "Приход по накладной")[:100]
+    errors, qty_by_id = {}, {}
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            raise ApiError(422, "validation", "Неверный формат накладной")
+        try:
+            q = int(r.get("qty"))
+            if q <= 0 or q > 100000:
+                raise ValueError
+        except Exception:
+            errors[f"rows.{i}"] = "Количество — целое число больше нуля"
+            continue
+        iid = uuid_ok(str(r.get("item_id") or ""))
+        qty_by_id[iid] = qty_by_id.get(iid, 0) + q
+    clean_new = []
+    for i, r in enumerate(new_rows):
+        name = str((r or {}).get("name") or "").strip()[:80]
+        try:
+            q, p = int(r.get("qty")), int(str(r.get("price") or 0).replace(" ", "") or 0)
+            if q <= 0 or q > 100000 or p < 0 or p > 10_000_000:
+                raise ValueError
+        except Exception:
+            errors[f"new.{i}"] = "Количество больше нуля, цена — целое число от 0"
+            continue
+        if not name:
+            errors[f"new.{i}"] = "Укажите название"
+            continue
+        clean_new.append({"name": name, "qty": q, "price": p, "unit": (str(r.get("unit") or "шт").strip() or "шт")[:10], "kind": _kind(r.get("kind") or "flower")})
+    if errors:
+        raise ApiError(422, "validation", "Проверьте строки накладной", errors)
+    if not qty_by_id and not clean_new:
+        raise ApiError(422, "validation", "Укажите количество хотя бы у одной позиции")
+    found = {r["id"] for r in await repo.stock_by_ids(c.s, list(qty_by_id))}
+    if set(qty_by_id) - found:
+        raise ApiError(404, "not_found", "Некоторых позиций уже нет на складе — обновите страницу")
+    for iid in sorted(qty_by_id):  # один порядок блокировок — без взаимных ожиданий с параллельной сборкой
+        await repo.stock_item(c.s, iid, lock=True)
+        await repo.stock_change(c.s, c.tid, c.user, iid, qty_by_id[iid], "receive", reason)
+    for n in clean_new:
+        try:
+            item = await repo.add_stock_item(c.s, c.tid, n["name"], n["unit"], 0, 0, n["price"], n["kind"])
+        except Conflict:
+            raise ApiError(409, "exists", f"«{n['name']}» уже есть на складе — укажите количество в его строке", {"new": n["name"]})
+        await repo.stock_change(c.s, c.tid, c.user, item["id"], n["qty"], "receive", reason)
+    from .handlers_fin import stock_purchase_total  # сумма накладной — один расход
+    await stock_purchase_total(c, reason, len(qty_by_id) + len(clean_new), c.body.get("cost"))
+    return {"received": len(qty_by_id) + len(clean_new), "items": await repo.list_stock(c.s)}
 
 
 @route("POST", "/api/stock/{id}/writeoff", roles=ANY)

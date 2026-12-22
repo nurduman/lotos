@@ -15,6 +15,10 @@ class Client:
         self.token = token
         self.last_ms = 0
 
+    def checks(self, oid):
+        """Все пункты проверки флориста для этого заказа отмечены (их число зависит от заказа)."""
+        return [True] * len(self.call("GET", f"/api/orders/{oid}", expect=200).json()["order"]["checks"])
+
     def call(self, method, path, json=None, expect=None, **params):
         h = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         t = time.perf_counter()
@@ -144,14 +148,14 @@ def test_scenario_2_3_edit_notify_florist(server, mgr, flor):
     labels = {c["label"] for e in fd["unread_changes"] for c in e["changes"]}
     assert labels == {"Время", "Упаковка"} and "phone" not in fd["order"]
     # собрать без «Прочитал» нельзя
-    assert flor.post(f"/api/orders/{o['id']}/complete", {"rev": d["order"]["sent_rev"], "checklist": [True] * 4}).json()["error"]["code"] == "unread"
+    assert flor.post(f"/api/orders/{o['id']}/complete", {"rev": d["order"]["sent_rev"], "checklist": flor.checks(o['id'])}).json()["error"]["code"] == "unread"
     # устаревшая версия
     assert flor.post(f"/api/orders/{o['id']}/ack", {"rev": 1}).json()["error"]["code"] == "stale"
     flor.post(f"/api/orders/{o['id']}/ack", {"rev": d["order"]["sent_rev"]}, expect=200)
     assert flor.get(f"/api/orders/{o['id']}").json()["unread_changes"] == []
     # чек-лист обязателен целиком
     assert flor.post(f"/api/orders/{o['id']}/complete", {"rev": d["order"]["sent_rev"], "checklist": [True, True, False, True]}).status_code == 422
-    r = flor.post(f"/api/orders/{o['id']}/complete", {"rev": d["order"]["sent_rev"], "checklist": [True] * 4}, expect=200).json()
+    r = flor.post(f"/api/orders/{o['id']}/complete", {"rev": d["order"]["sent_rev"], "checklist": flor.checks(o['id'])}, expect=200).json()
     assert r["order"]["status"] == "ready"
     # менеджер правит собранный заказ и уведомляет: заказ возвращается на сборку
     r = mgr.patch(f"/api/orders/{o['id']}", {"card": "Новая открытка", "notify": True}, expect=200).json()

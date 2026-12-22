@@ -48,7 +48,8 @@ with sync_playwright() as p:
     sel = mg.locator("[data-li=item]").last
     sel.select_option(label=next(o for o in sel.locator("option").all_inner_texts() if o.startswith("Пионы")))
     mg.locator("[data-li=qty]").last.fill("8")
-    check("сумма заказа = цена состава", mg.input_value("#f-price") == "20000", mg.input_value("#f-price"))
+    mg.click("#price-accept")
+    check("сумма заказа = цена состава (принята кнопкой)", mg.input_value("#f-price") == "20000", mg.input_value("#f-price"))
     mg.fill("#f-name", "Нурлан М."); mg.fill("#f-phone", "+7 700 000 00 08")
     check("узнали постоянного клиента: скидка и бонусы", wait_text(mg, "#loyal", "Постоянный клиент") and wait_text(mg, "#loyal", "личная скидка 10 %")
           and wait_text(mg, "#loyal", "бонусов 2 000"), norm(mg.inner_text("#loyal")))

@@ -98,7 +98,7 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
     for name, unit, qty, mn, price in [("Розы красные", "шт", 40, 20, 900), ("Розы белые", "шт", 12, 15, 1000), ("Пионы", "шт", 18, 10, 2500),
                                        ("Тюльпаны", "шт", 60, 30, 600), ("Хризантемы", "шт", 25, 15, 700), ("Герберы", "шт", 8, 10, 800),
                                        ("Эвкалипт", "ветка", 20, 5, 500), ("Бумага крафт", "м", 30, 10, 500), ("Лента атласная", "рул", 14, 5, 300)]:
-        await repo.add_stock_item(s, tid, name, unit, qty, mn, price)
+        await repo.add_stock_item(s, tid, name, unit, qty, mn, price, "material" if unit in ("м", "рул") else "flower")
 
 
 DEMO_CLIENTS = [("Асель Ж.", "+77020000101"), ("Тимур О.", "+77020000102"), ("Жанна П.", "+77020000103"), ("Олжас Е.", "+77020000104"),

@@ -414,3 +414,76 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .steps-note.cancel{color:var(--coral);font-weight:600}
 .steps.off li .dot{filter:grayscale(1);opacity:.7}
 @media (max-width:600px){.steps{padding:12px 8px 8px}.steps .sl{font-size:11.5px}.steps .st{font-size:10.5px}.steps .st .muted{display:none}.steps li:not(:first-child)::before{right:calc(50% + 15px);width:calc(100% - 24px)}}
+/* Склад: группы и приход по накладной */
+.stock-h{font-size:15px;margin:18px 0 8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.seg-o{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;cursor:pointer;margin:0}
+.seg-o input{width:auto;min-height:0;margin:0}
+.rcv-head .search{width:100%;margin-top:4px}
+.rcv h2{font-size:15px;margin-bottom:8px}
+.rcv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:6px 18px}
+.rcv-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 8px;border-radius:10px;margin:0;cursor:text;border:1px solid transparent}
+.rcv-row.on{background:var(--okbg);border-color:rgba(29,122,74,.25)}
+.rcv-row.err{border-color:var(--coral);background:var(--coralbg)}
+.rcv-name{display:flex;flex-direction:column;font-weight:600;min-width:0}
+.rcv-in{display:flex;align-items:center;gap:6px;flex:none}
+.rcv-in input{width:92px;text-align:right;font-size:16px;font-weight:600}
+.rcv-newrow{display:grid;grid-template-columns:minmax(0,2fr) 90px 70px 110px 130px auto;gap:8px;align-items:center;margin-bottom:8px}
+.rcv-newrow .errtxt{grid-column:1/-1;margin:0}
+.rcv-cta{display:flex;justify-content:space-between;align-items:center;gap:12px}
+@media (max-width:700px){.rcv-newrow{grid-template-columns:1fr 1fr 1fr}.rcv-newrow [data-nf=name]{grid-column:1/-1}.rcv-cta{flex-direction:column;align-items:stretch}}
+.rcv-cta .btn.big{width:auto;min-width:260px}
+.rcv-cta #rc-sum{white-space:nowrap}
+.rcv-in>span{min-width:38px}
+@media (max-width:700px){.rcv-cta .btn.big{width:100%}}
+/* ---------- Карточка заказа: цвет раздела = смысл (заказчик, получатель, получение, букет, оплата).
+   Цвет — дополнительная подсказка: номер и название раздела остаются, текст контрастный (AA). ---------- */
+:root{
+  --c-client:#2b5fb8; --c-client-bg:#eef3fb;
+  --c-recip:#6b46b0;  --c-recip-bg:#f4f0fa;
+  --c-deliv:#0b7a78;  --c-deliv-bg:#e8f5f4;
+  --c-bouq:#b23a63;   --c-bouq-bg:#fbeef2;
+  --c-pay:#9a5b0b;    --c-pay-bg:#fcf4e4;
+}
+.s-client{--sc:var(--c-client);--sb:var(--c-client-bg)} .s-recip{--sc:var(--c-recip);--sb:var(--c-recip-bg)} .s-deliv{--sc:var(--c-deliv);--sb:var(--c-deliv-bg)}
+.s-bouq{--sc:var(--c-bouq);--sb:var(--c-bouq-bg)} .s-pay{--sc:var(--c-pay);--sb:var(--c-pay-bg)}
+#s-client{--sc:var(--c-client);--sb:var(--c-client-bg)} #s-recipient{--sc:var(--c-recip);--sb:var(--c-recip-bg)} #s-delivery{--sc:var(--c-deliv);--sb:var(--c-deliv-bg)} #s-bouquet{--sc:var(--c-bouq);--sb:var(--c-bouq-bg)}
+.oform .sect{border:1px solid var(--line2);border-top:4px solid var(--sc,var(--green));border-radius:var(--r-md);padding:12px 16px 16px;background:#fff;margin:0 0 14px}
+.oform .sect+.sect{border-top:4px solid var(--sc,var(--green));padding-top:12px}
+.oform legend{float:left;width:100%;color:var(--sc,var(--ink));margin-bottom:12px}
+.oform .sect>legend~*{clear:both}
+.oform .sect .sn,.osect .sn{background:var(--sb,var(--greenbg));color:var(--sc,var(--green))}
+.osect{border-top:4px solid var(--sc,var(--line2))}
+.osect h2{color:var(--sc,inherit)}
+/* состав: цветы и материалы отдельными группами */
+.comp{display:grid;gap:12px}
+.comp-g{background:var(--sb);border-radius:var(--r-sm);padding:10px 12px}
+.comp-g+.comp-g{background:#f6f4f1}
+.comp-g .lbl{font-weight:600}
+.price-hint{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;min-height:8px;font-size:var(--fs-sm)}
+#f-price{font-size:18px;font-weight:700}
+/* Сводка под перепиской */
+.osum{margin-top:16px;border-top:1px solid var(--line2);padding-top:12px}
+.osum h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.osum-r{display:grid;grid-template-columns:92px 1fr;gap:8px;padding:6px 0 6px 10px;border-left:3px solid var(--sc);margin-bottom:4px;font-size:var(--fs-sm)}
+.osum-r>span{color:var(--muted)}
+.osum-r b{font-weight:600;word-break:break-word}
+/* Широкий экран: переписка со сводкой слева (липкая), карточка заказа справа в две колонки разделов */
+@media (min-width:1280px){
+  .two.new-order{grid-template-columns:minmax(320px,360px) minmax(0,1fr)}
+  .new-order #left{position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto}
+  .new-order #right .oform{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:0 16px;align-items:start}
+  .new-order .fld .chips .chip{min-height:32px;padding:4px 11px;font-size:13px}
+  .new-order #right .form-actions{position:sticky;bottom:0;background:#fff;padding:12px 0 4px;margin-top:0;z-index:4;border-top:1px solid var(--line2)}
+}
+@media (max-width:1279px){.osum{display:none}}
+
+.comp .line{grid-template-columns:minmax(0,1fr) 64px 70px 32px;gap:6px}
+.comp .line select{min-width:0;text-overflow:ellipsis}
+/* телефон: в строке состава название на всю ширину, ниже количество, сумма и «убрать» */
+@media (max-width:600px){.comp .line{grid-template-columns:96px minmax(0,1fr) 40px}.comp .line select{grid-column:1/-1}}
+/* правка заказа на широком экране: разделы в две колонки, история узкой колонкой справа */
+@media (min-width:1280px){
+  .two:has(.oform):not(.new-order){grid-template-columns:minmax(0,1fr) 300px}
+  .two:has(.oform):not(.new-order) .oform{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:0 16px;align-items:start}
+  .two:has(.oform) .fld .chips .chip{min-height:32px;padding:4px 11px;font-size:13px}
+}
