@@ -5,7 +5,7 @@ _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # конст
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.card, o.comment, o.channel, o.pay, o.price,
-  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id, o.bonus_used, o.bonus_accrued,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
@@ -99,16 +99,16 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts, recipient_id) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts, recipient_id, bonus_used) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb, CAST(:rid AS text)::uuid) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb, CAST(:rid AS text)::uuid, CAST(:bu AS text)::int) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
          "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id"),
-         "ap": f.get("addr_parts", {}), "rid": f.get("recipient_id")})
+         "ap": f.get("addr_parts", {}), "rid": f.get("recipient_id"), "bu": f.get("bonus_used", 0)})
     return row["id"]
 
 
@@ -116,7 +116,7 @@ async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text",
             "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
-            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb", "recipient_id": "uuid"}
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb", "recipient_id": "uuid", "bonus_used": "int"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
@@ -131,7 +131,7 @@ async def update_order_fields(s, oid, f, client_id):
 async def set_order(s, oid, **cols):
     sets, p = ["updated_at = now()"], {"i": oid}
     for k, v in cols.items():
-        t = "int" if k in ("sent_rev", "ack_rev") else "boolean" if k == "stock_done" else "text"
+        t = "int" if k in ("sent_rev", "ack_rev", "price", "bonus_used", "bonus_accrued") else "boolean" if k == "stock_done" else "text"
         sets.append(f"{k} = CAST(:{k} AS text)::{t}")
         p[k] = v
     await s.run(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid)", p)
@@ -153,7 +153,7 @@ async def list_clients(s, q=None):
 
 
 async def get_client(s, cid):
-    return await s.one("SELECT id, name, phone, note, birthday FROM clients WHERE id = CAST(:i AS uuid)", {"i": cid})
+    return await s.one("SELECT id, name, phone, note, birthday, discount_pct FROM clients WHERE id = CAST(:i AS uuid)", {"i": cid})
 
 
 async def client_orders(s, cid):
@@ -295,14 +295,20 @@ async def stock_by_ids(s, ids):
     return await s.fetch("SELECT id, name, unit, qty, price FROM stock_items WHERE id = ANY(CAST(:ids AS text)::uuid[])", {"ids": "{" + ",".join(ids) + "}"})
 
 
-async def stock_change(s, tid, user, item_id, delta, kind, reason):
+async def stock_change(s, tid, user, item_id, delta, kind, reason, order_id=None):
     row = await s.one("UPDATE stock_items SET qty = qty + CAST(:d AS text)::int WHERE id = CAST(:i AS uuid) AND qty + CAST(:d AS text)::int >= 0 "
                       f"RETURNING {STOCK_COLS}", {"i": item_id, "d": delta})
     if row:
-        await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name) "
-                    "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an)",
-                    {"t": tid, "i": item_id, "d": delta, "k": kind, "r": reason, "a": user["id"], "an": user["name"]})
+        await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name, order_id) "
+                    "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an, CAST(:o AS text)::uuid)",
+                    {"t": tid, "i": item_id, "d": delta, "k": kind, "r": reason, "a": user["id"], "an": user["name"], "o": order_id})
     return row
+
+
+async def order_stock_net(s, order_id) -> dict:
+    """Сколько каждой позиции сейчас списано по заказу (списания минус возвраты): {item_id: qty}."""
+    rows = await s.fetch("SELECT item_id, -sum(delta)::int AS qty FROM stock_moves WHERE order_id = CAST(:o AS uuid) GROUP BY item_id", {"o": order_id})
+    return {str(r["item_id"]): r["qty"] for r in rows if r["qty"]}
 
 
 async def stock_item(s, item_id, lock=False):
@@ -434,3 +440,42 @@ async def parse_log_link(s, pid, oid, kept, changed):
     await s.run("UPDATE parse_log SET order_id = CAST(:o AS uuid), saved_at = now(), kept = CAST(:k AS text)::jsonb, "
                 "changed = CAST(:c AS text)::jsonb, digests = NULL WHERE id = CAST(:i AS uuid)",
                 {"i": pid, "o": oid, "k": kept, "c": changed})
+
+
+# ---------- скидки и бонусы ----------
+async def loyalty(s, tid):
+    return await s.one("SELECT cashback_pct, bonus_max_pct FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+
+
+async def set_loyalty(s, tid, cashback, max_pct):
+    return await s.one("UPDATE tenants SET cashback_pct = CAST(:c AS text)::numeric, bonus_max_pct = CAST(:m AS text)::int WHERE id = CAST(:t AS uuid) "
+                       "RETURNING cashback_pct, bonus_max_pct", {"t": tid, "c": cashback, "m": max_pct})
+
+
+async def bonus_balance(s, client_id, lock=False) -> int:
+    """Баланс бонусов клиента = сумма движений. lock=True блокирует клиента до конца транзакции: два списания не пройдут вместе."""
+    if lock:
+        await s.one("SELECT id FROM clients WHERE id = CAST(:c AS uuid) FOR UPDATE", {"c": client_id})
+    row = await s.one("SELECT coalesce(sum(delta), 0)::int AS b FROM bonus_moves WHERE client_id = CAST(:c AS uuid)", {"c": client_id})
+    return row["b"]
+
+
+async def add_bonus(s, tid, user, client_id, delta, kind, note="", order_id=None):
+    await s.run("INSERT INTO bonus_moves (tenant_id, client_id, order_id, delta, kind, note, actor_id, actor_name) VALUES (CAST(:t AS uuid), CAST(:c AS uuid), "
+                "CAST(:o AS text)::uuid, CAST(:d AS text)::int, :k, :n, CAST(:a AS text)::uuid, :an)",
+                {"t": tid, "c": client_id, "o": order_id, "d": delta, "k": kind, "n": note[:200], "a": user["id"] if user else None, "an": user["name"] if user else "Система"})
+
+
+async def bonus_moves(s, client_id, limit=30):
+    return await s.fetch("SELECT b.id, b.at, b.delta, b.kind, b.note, b.actor_name, b.order_id, o.number FROM bonus_moves b "
+                         "LEFT JOIN orders o ON o.tenant_id = b.tenant_id AND o.id = b.order_id WHERE b.client_id = CAST(:c AS uuid) "
+                         "ORDER BY b.at DESC LIMIT CAST(:l AS text)::int", {"c": client_id, "l": limit})
+
+
+async def client_by_phone(s, phone):
+    return await s.one("SELECT c.id, c.name, c.phone, c.discount_pct, (SELECT count(*) FROM orders o WHERE o.tenant_id = c.tenant_id AND o.client_id = c.id "
+                       "AND o.status <> 'cancelled')::int AS orders_count FROM clients c WHERE c.phone = :p", {"p": phone})
+
+
+async def set_discount(s, client_id, pct):
+    return await s.one("UPDATE clients SET discount_pct = CAST(:d AS text)::int WHERE id = CAST(:c AS uuid) RETURNING id, discount_pct", {"c": client_id, "d": pct})

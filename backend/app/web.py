@@ -20,6 +20,7 @@ from . import handlers_fin  # noqa: F401 — регистрирует маршр
 from . import handlers_int  # noqa: F401 — регистрирует маршруты /api/integrations
 from . import handlers_addr  # noqa: F401 — регистрирует маршруты /api/address
 from . import handlers_profiles  # noqa: F401 — регистрирует маршруты профилей клиентов
+from . import handlers_loyalty  # noqa: F401 — скидки и бонусы
 from .handlers import ROUTES, Ctx
 from .security import read_token
 
