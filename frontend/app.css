@@ -372,3 +372,14 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
 .loy-moves{list-style:none;margin:12px 0 0;padding:0}
 .loy-moves li{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line2)}
 .loy-moves b{min-width:64px} .loy-moves b.pos{color:var(--ok)}
+/* Перетаскивание карточек на доске */
+.dnd-hint{margin:-4px 0 10px}
+body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
+.cols .oc{cursor:grab;-webkit-touch-callout:none}
+.oc.dragging{opacity:.35}
+.oc.ghost{position:fixed;left:0;top:0;z-index:60;pointer-events:none;box-shadow:0 12px 30px rgba(0,0,0,.18);margin:0}
+.col{transition:background .12s,outline-color .12s;outline:2px dashed transparent;outline-offset:-2px}
+.col.drop-ok{background:var(--okbg);outline-color:rgba(29,122,74,.35)}
+.col.drop-ok.over{outline-color:var(--ok);outline-style:solid}
+.col.drop-no{opacity:.55}
+.col.drop-no.over{outline-color:var(--coral)}

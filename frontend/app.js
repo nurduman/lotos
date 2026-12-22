@@ -106,10 +106,10 @@ function toast(msg, kind = '', ms = 4200) {
   while (box.children.length > 2) box.firstChild.remove();
   setTimeout(() => t.remove(), Math.min(ms, 3800));
 }
-function modal({ title, body, actions = [], onOpen }) {
+function modal({ title, body, actions = [], onOpen, onClose }) {
   const root = $('#modal-root'), back = document.activeElement;
   root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title"><h2 id="m-title">${esc(title)}</h2><div id="m-body">${body}</div><div class="row wrap m-actions" id="m-actions"></div></div></div>`;
-  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (back?.isConnected) back.focus({ preventScroll: true }); };
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); onClose?.(); if (back?.isConnected) back.focus({ preventScroll: true }); };
   const onKey = e => {
     if (e.key === 'Escape') return close();
     if (e.key !== 'Tab' || !root.firstChild) return;
@@ -674,7 +674,7 @@ function orderCard(o, withDay) {
   if (o.delivery === 'pickup') flags.push('<span class="badge b-pickup">Самовывоз</span>');
   if (o.pay && o.pay !== 'Оплачено' && o.status !== 'cancelled') flags.push(payBadge(o));
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
-  return `<a class="oc" href="#order/${o.id}"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
+  return `<a class="oc" href="#order/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
     <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
 }
 pages.board = async (_, my) => {
@@ -689,7 +689,7 @@ pages.board = async (_, my) => {
     // поиск ищет по всем датам: клиент звонит про заказ, а менеджер не помнит, на какой он день
     const qs = new URLSearchParams({ date: f.q ? 'all' : f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
     const data = await api('GET', '/orders?' + qs);
-    if (stale(my)) return;
+    if (stale(my) || S.dragging) return; // во время перетаскивания доску не перерисовываем
     S.today = data.today; draw(data.orders);
     setCount('board', data.orders.filter(o => o.question === 'open').length);
     kaspiTick(() => load());
@@ -700,9 +700,20 @@ pages.board = async (_, my) => {
     $('#head').innerHTML = pageHead('Заказы', `${f.q ? 'Поиск по всем датам' : f.date === 'today' ? 'Сегодня' : f.date === 'tomorrow' ? 'Завтра' : 'Все даты'}: ${orders.length ? `${orders.length} · в работе ${active.length}` : 'пока пусто'}`, '<a class="btn pri" href="#new">+ Новый заказ</a>');
     if (!orders.length) { $('#list').innerHTML = `<div class="card empty"><b>${f.q || f.channel || f.changed ? 'Ничего не найдено' : 'Заказов пока нет'}</b>${f.q || f.channel || f.changed ? 'Измените поиск или фильтры.' : 'Создайте первый заказ из сообщения клиента.'}<div style="margin-top:14px"><a class="btn pri" href="#new">Создать заказ</a></div></div>`; return; }
     const cancelled = by('cancelled');
-    $('#list').innerHTML = `<div class="cols">${COLS.map(s => `<section class="col" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.q || f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
+    $('#list').innerHTML = `<p class="small muted dnd-hint">Карточку можно перетащить в соседнюю колонку${matchMedia('(pointer: coarse)').matches ? ' — нажмите и подержите' : ''}: «Принят» → «Сборка» отправляет флористу, дальше — доставка и выполнен.</p><div class="cols" id="cols">${COLS.map(s => `<section class="col" data-s="${s}" aria-label="${STATUS[s]}"><h3>${STATUS[s]} <span class="n">${by(s).length}</span></h3>${by(s).map(o => orderCard(o, f.q || f.date === 'all' || o.due_date !== S.today)).join('') || '<p class="muted small" style="padding:6px">—</p>'}</section>`).join('')}</div>
       ${cancelled.length ? `<details style="margin-top:14px"><summary class="muted">Отменённые (${cancelled.length})</summary><div style="margin-top:10px;max-width:340px">${cancelled.map(o => orderCard(o, true)).join('')}</div></details>` : ''}`;
+    last = orders;
   };
+  let last = [];
+  // Перетаскивание между колонками: тот же путь, что кнопки на странице заказа (сервер проверяет переход)
+  bindBoardDnd($('#list'), id => last.find(o => o.id === id), async o_to => {
+    const [o, to] = o_to, how = moveAction(o, to);
+    if (how.err) { toast(how.err, 'bad'); return; }
+    if (how.confirm && !(await confirmMove(o))) return;
+    try { await api('POST', `/orders/${o.id}${how.path}`, how.body || {}); toast(how.ok, 'good'); }
+    catch (e) { toast(errMsg(e), 'bad'); }
+    await load().catch(() => {});
+  });
   $('#dates').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; f.date = b.dataset.d; $$('#dates .chip').forEach(x => x.classList.toggle('on', x === b)); $('#list').innerHTML = skeleton(3); load().catch(e => showErr(e)); };
   let t; $('#q').oninput = e => { f.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(() => load().catch(showErr), 300); };
   $('#ch').onchange = e => { f.channel = e.target.value; load().catch(showErr); };
@@ -713,6 +724,77 @@ pages.board = async (_, my) => {
   await load();
 };
 
+/* Куда можно перетащить заказ и что это значит. Остальное объясняем: «Собран» отмечает флорист после проверки 4 из 4 */
+function moveAction(o, to) {
+  if (o.status === 'new' && to === 'assembling') return { path: '/send', ok: `№${o.number} отправлен флористу` };
+  if (to === 'delivery' && o.status === 'ready') return { path: '/status', body: { status: 'delivery' }, ok: `№${o.number} передан в доставку` };
+  if (to === 'done' && ['ready', 'delivery'].includes(o.status)) return { path: '/status', body: { status: 'done' }, ok: `№${o.number} выполнен`, confirm: true };
+  if (to === 'ready') return { err: '«Собран» отмечает флорист кнопкой «Букет собран» после проверки 4 из 4' };
+  if (to === 'done' || to === 'delivery') return { err: 'Сначала флорист должен собрать букет' };
+  if (to === 'assembling' && o.status !== 'new') return { err: 'Заказ уже у флориста. Изменения отправляются со страницы заказа' };
+  return { err: 'Назад по этапам заказ не переносится. Чтобы отменить, откройте заказ' };
+}
+const canMove = (o, to) => !!moveAction(o, to).path;
+/* «Выполнен» — последний шаг, его не отменить: спрашиваем, особенно если не всё оплачено */
+function confirmMove(o) {
+  const left = Math.max(0, (o.price || 0) - (o.paid || 0));
+  return new Promise(res => {
+    let done = false; const fin = v => { if (!done) { done = true; res(v); } };
+    modal({ title: `Заказ №${o.number} выполнен?`, body: `<p>${esc(o.name)} · ${esc(itemsText(o))}</p>${o.pay !== 'Оплачено' ? `<div class="alert bad" style="margin-top:10px"><b>Не оплачено: осталось получить ${money(left)}</b>Оплату можно отметить и после выполнения — на странице заказа.</div>` : ''}`,
+      actions: [{ label: 'Нет', onClick: async () => fin(false) }, { label: 'Да, выполнен', cls: 'pri', onClick: async () => fin(true) }], onClose: () => fin(false) });
+  });
+}
+/* Перетаскивание карточек мышью и пальцем (pointer events). Палец: удержание 0,3 с, иначе это прокрутка.
+   Подсвечиваем только колонки, куда переход разрешён. Esc — отмена. */
+function bindBoardDnd(root, getOrder, onDrop) {
+  let st = null, st_auto = 0;
+  const cols = () => $$('.col[data-s]', root);
+  const colAt = (x, y) => document.elementFromPoint(x, y)?.closest('.col[data-s]');
+  const finish = drop => {
+    if (!st) return;
+    const { card, ghost, o, over, started } = st; st = null; S.dragging = false;
+    clearTimeout(card._lp); clearInterval(st_auto); if (ghost) ghost.parentNode?.removeChild(ghost);
+    card.classList.remove('dragging'); document.body.classList.remove('dnd');
+    cols().forEach(c => c.classList.remove('drop-ok', 'drop-no', 'over', 'home'));
+    if (started) { card.dataset.dragged = '1'; setTimeout(() => { delete card.dataset.dragged; }, 50); }
+    if (drop && started && over && over.dataset.s !== o.status) onDrop([o, over.dataset.s]);
+  };
+  const begin = () => {
+    const r = st.card.getBoundingClientRect();
+    st.ghost = st.card.cloneNode(true); st.ghost.classList.add('ghost'); st.ghost.style.width = r.width + 'px';
+    st.dx = st.x0 - r.left; st.dy = st.y0 - r.top; document.body.appendChild(st.ghost);
+    st.card.classList.add('dragging'); document.body.classList.add('dnd'); st.started = true; S.dragging = true;
+    cols().forEach(c => c.classList.add(c.dataset.s === st.o.status ? 'home' : canMove(st.o, c.dataset.s) ? 'drop-ok' : 'drop-no'));
+    if (navigator.vibrate && st.touch) navigator.vibrate(15);
+    // у края экрана страница сама прокручивается (на телефоне колонки идут друг под другом)
+    st_auto = setInterval(() => { if (!st?.started) return; const y = st.ly, h = innerHeight, d = y < 70 ? -14 : y > h - 70 ? 14 : 0; if (d) { scrollBy(0, d); follow(st.lx, st.ly); } }, 16);
+  };
+  const follow = (x, y) => {
+    st.lx = x; st.ly = y;
+    st.ghost.style.transform = `translate(${x - st.dx}px, ${y - st.dy}px) rotate(1.5deg)`;
+    const c = colAt(x, y); if (c !== st.over) { st.over?.classList.remove('over'); st.over = c; c?.classList.add('over'); }
+    const box = $('#cols', root); if (box) { const b = box.getBoundingClientRect(); if (x > b.right - 40) box.scrollLeft += 12; else if (x < b.left + 40) box.scrollLeft -= 12; }
+  };
+  root.addEventListener('pointerdown', e => {
+    const card = e.target.closest('.cols .oc'); if (!card || e.button > 0 || st) return;
+    const o = getOrder(card.dataset.id); if (!o || ['done', 'cancelled'].includes(o.status)) return;
+    st = { card, o, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', id: e.pointerId };
+    if (st.touch) card._lp = setTimeout(() => { if (st && !st.moved) { begin(); follow(st.x0, st.y0); } }, 300);
+  });
+  window.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    const far = Math.hypot(e.clientX - st.x0, e.clientY - st.y0) > 6;
+    if (!st.started) { if (!far) return; if (st.touch) { st.moved = true; clearTimeout(st.card._lp); st = null; return; } begin(); }
+    e.preventDefault(); follow(e.clientX, e.clientY);
+  }, { passive: false });
+  window.addEventListener('touchmove', e => { if (st?.started) e.preventDefault(); }, { passive: false }); // пока тянем — страница не прокручивается
+  window.addEventListener('pointerup', e => { if (st && e.pointerId === st.id) finish(true); });
+  window.addEventListener('pointercancel', () => finish(false));
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && st?.started) finish(false); });
+  root.addEventListener('click', e => { const c = e.target.closest('.oc'); if (c?.dataset.dragged) { e.preventDefault(); e.stopPropagation(); } }, true);
+  root.addEventListener('contextmenu', e => { if (st) e.preventDefault(); });
+  root.addEventListener('dragstart', e => { if (e.target.closest?.('.cols .oc')) e.preventDefault(); }); // встроенное перетаскивание ссылки мешает нашему // долгое нажатие на телефоне — не меню ссылки
+}
 /* Заказы из Kaspi: пока открыта доска, раз в 2 минуты спрашиваем сервер, нет ли новых. Запрос в фоне — доска не ждёт.
    Если площадка не подключена, до следующего входа больше не спрашиваем. */
 function kaspiTick(reload, force = false) {
