@@ -54,12 +54,12 @@ with sync_playwright() as p:
 
     # флорист: очередь
     fl.wait_for_selector("a.fcard")
-    q = norm(fl.inner_text("#list"))
+    q = norm(fl.inner_text("#fcols"))
     # метка показывается, когда до срока ≤ 2 ч или заказ опаздывает; ночью до дневных заказов дальше — метки быть не должно
     import re as _re
     from datetime import datetime as _dt, timedelta as _td, timezone as _tz
     now = _dt.now(_tz(_td(hours=5)))
-    soon = [t for t in _re.findall(r"^(\d\d):(\d\d)$", fl.inner_text("#list"), _re.M) if int(t[0]) * 60 + int(t[1]) - (now.hour * 60 + now.minute) <= 120]
+    soon = [t for t in _re.findall(r"^(\d\d):(\d\d)$", fl.inner_text("#fcols"), _re.M) if int(t[0]) * 60 + int(t[1]) - (now.hour * 60 + now.minute) <= 120]
     has = "Через" in q or "Опаздывает" in q
     check("очередь флориста: метка срока ровно у заказов в ближайшие 2 ч", has == bool(soon), (soon, q[:200]))
     fl.screenshot(path=f"{OUT}/florist_queue.png")

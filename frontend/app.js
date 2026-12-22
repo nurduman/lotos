@@ -746,25 +746,27 @@ function confirmMove(o) {
 }
 /* Перетаскивание карточек мышью и пальцем (pointer events). Палец: удержание 0,3 с, иначе это прокрутка.
    Подсвечиваем только колонки, куда переход разрешён. Esc — отмена. */
-function bindBoardDnd(root, getOrder, onDrop) {
+function bindBoardDnd(root, getOrder, onDrop, { cards = '.cols .oc', box = '#cols', can = canMove, locked = o => ['done', 'cancelled'].includes(o.status) } = {}) {
   let st = null, st_auto = 0;
   const cols = () => $$('.col[data-s]', root);
   const colAt = (x, y) => document.elementFromPoint(x, y)?.closest('.col[data-s]');
   const finish = drop => {
     if (!st) return;
-    const { card, ghost, o, over, started } = st; st = null; S.dragging = false;
+    const { card, ghost, o, over, started, home } = st; st = null; S.dragging = false;
     clearTimeout(card._lp); clearInterval(st_auto); if (ghost) ghost.parentNode?.removeChild(ghost);
     card.classList.remove('dragging'); document.body.classList.remove('dnd');
     cols().forEach(c => c.classList.remove('drop-ok', 'drop-no', 'over', 'home'));
     if (started) { card.dataset.dragged = '1'; setTimeout(() => { delete card.dataset.dragged; }, 50); }
-    if (drop && started && over && over.dataset.s !== o.status) onDrop([o, over.dataset.s]);
+    if (drop && started && over && over.dataset.s !== home) onDrop([o, over.dataset.s]);
   };
   const begin = () => {
     const r = st.card.getBoundingClientRect();
     st.ghost = st.card.cloneNode(true); st.ghost.classList.add('ghost'); st.ghost.style.width = r.width + 'px';
     st.dx = st.x0 - r.left; st.dy = st.y0 - r.top; document.body.appendChild(st.ghost);
     st.card.classList.add('dragging'); document.body.classList.add('dnd'); st.started = true; S.dragging = true;
-    cols().forEach(c => c.classList.add(c.dataset.s === st.o.status ? 'home' : canMove(st.o, c.dataset.s) ? 'drop-ok' : 'drop-no'));
+    const home = st.card.closest('.col[data-s]')?.dataset.s;
+    st.home = home;
+    cols().forEach(c => c.classList.add(c.dataset.s === home ? 'home' : can(st.o, c.dataset.s) ? 'drop-ok' : 'drop-no'));
     if (navigator.vibrate && st.touch) navigator.vibrate(15);
     // у края экрана страница сама прокручивается (на телефоне колонки идут друг под другом)
     st_auto = setInterval(() => { if (!st?.started) return; const y = st.ly, h = innerHeight, d = y < 70 ? -14 : y > h - 70 ? 14 : 0; if (d) { scrollBy(0, d); follow(st.lx, st.ly); } }, 16);
@@ -773,11 +775,11 @@ function bindBoardDnd(root, getOrder, onDrop) {
     st.lx = x; st.ly = y;
     st.ghost.style.transform = `translate(${x - st.dx}px, ${y - st.dy}px) rotate(1.5deg)`;
     const c = colAt(x, y); if (c !== st.over) { st.over?.classList.remove('over'); st.over = c; c?.classList.add('over'); }
-    const box = $('#cols', root); if (box) { const b = box.getBoundingClientRect(); if (x > b.right - 40) box.scrollLeft += 12; else if (x < b.left + 40) box.scrollLeft -= 12; }
+    const bx = $(box, root); if (bx) { const b = bx.getBoundingClientRect(); if (x > b.right - 40) bx.scrollLeft += 12; else if (x < b.left + 40) bx.scrollLeft -= 12; }
   };
   root.addEventListener('pointerdown', e => {
-    const card = e.target.closest('.cols .oc'); if (!card || e.button > 0 || st) return;
-    const o = getOrder(card.dataset.id); if (!o || ['done', 'cancelled'].includes(o.status)) return;
+    const card = e.target.closest(cards); if (!card || e.button > 0 || st) return;
+    const o = getOrder(card.dataset.id); if (!o || locked(o)) return;
     st = { card, o, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', id: e.pointerId };
     if (st.touch) card._lp = setTimeout(() => { if (st && !st.moved) { begin(); follow(st.x0, st.y0); } }, 300);
   });
@@ -791,9 +793,9 @@ function bindBoardDnd(root, getOrder, onDrop) {
   window.addEventListener('pointerup', e => { if (st && e.pointerId === st.id) finish(true); });
   window.addEventListener('pointercancel', () => finish(false));
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && st?.started) finish(false); });
-  root.addEventListener('click', e => { const c = e.target.closest('.oc'); if (c?.dataset.dragged) { e.preventDefault(); e.stopPropagation(); } }, true);
+  root.addEventListener('click', e => { const c = e.target.closest(cards); if (c?.dataset.dragged) { e.preventDefault(); e.stopPropagation(); } }, true);
   root.addEventListener('contextmenu', e => { if (st) e.preventDefault(); });
-  root.addEventListener('dragstart', e => { if (e.target.closest?.('.cols .oc')) e.preventDefault(); }); // встроенное перетаскивание ссылки мешает нашему // долгое нажатие на телефоне — не меню ссылки
+  root.addEventListener('dragstart', e => { if (e.target.closest?.(cards)) e.preventDefault(); }); // встроенное перетаскивание ссылки мешает нашему // долгое нажатие на телефоне — не меню ссылки
 }
 /* Заказы из Kaspi: пока открыта доска, раз в 2 минуты спрашиваем сервер, нет ли новых. Запрос в фоне — доска не ждёт.
    Если площадка не подключена, до следующего входа больше не спрашиваем. */
@@ -1048,23 +1050,39 @@ pages.order = async (id, my) => {
 };
 
 /* ---------- флорист: очередь и сборка ---------- */
+/* Канбан флориста: «Новые» (не прочитаны) → «Собираю» → «Собран». На телефоне колонки листаются вбок.
+   Перетащить в «Собираю» = «Прочитал» (если заказ пришёл впервые; изменения сначала читаем на странице заказа).
+   В «Собран» — только через проверку 4 из 4: открываем заказ на проверке. */
+const FCOLS = [['new', 'Новые'], ['work', 'Собираю'], ['ready', 'Собран']];
+const fcol = o => (o.status === 'ready' ? 'ready' : o.unread ? 'new' : 'work');
+function fcardHtml(o) {
+  return `<a class="fcard" href="#work/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
+      <div class="fwhat">${esc(itemsText(o))}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
+      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? (o.ack_rev ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : '<span class="badge b-new">Новый</span>') : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`;
+}
+const floristMove = (o, to) => (fcol(o) === 'new' && to === 'work') || (fcol(o) === 'work' && to === 'ready');
 pages.assembly = async (_, my) => {
-  let tab = 'todo', orders = [];
-  view().innerHTML = `<div id="head"></div><div class="fl" style="margin:0"><div class="chips" id="tabs" style="margin-bottom:14px"></div><div id="list">${skeleton(3)}</div></div>`;
+  let orders = [];
+  view().innerHTML = `<div id="head"></div><div class="chips fjump" id="tabs"></div><p class="small muted dnd-hint">Перетащите карточку дальше: в «Собираю» — принять заказ, в «Собран» — проверка 4 из 4.</p><div class="fcols" id="fcols">${skeleton(3)}</div>`;
   const draw = () => {
-    const todo = orders.filter(o => o.status === 'assembling'), done = orders.filter(o => o.status === 'ready');
+    const by = k => orders.filter(o => fcol(o) === k), todo = orders.filter(o => o.status === 'assembling');
     setCount('assembly', todo.length);
     const late = todo.filter(o => minsLeft(o) < 0).length;
     $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}${late ? ` · опаздывают: ${late}` : ''}` : 'Всё собрано');
-    $('#tabs').innerHTML = [['todo', `К сборке (${todo.length})`], ['done', `Собраны (${done.length})`]].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('');
-    const list = tab === 'todo' ? todo : done;
-    $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
-      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(itemsText(o))}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
-      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
-      : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
+    $('#tabs').innerHTML = FCOLS.map(([k, l]) => `<button class="chip" data-t="${k}">${l} (${by(k).length})</button>`).join('');
+    $('#fcols').innerHTML = FCOLS.map(([k, l]) => `<section class="col fcol" data-s="${k}" id="fc-${k}" aria-label="${l}"><h3>${l} <span class="n">${by(k).length}</span></h3>${by(k).map(fcardHtml).join('')
+      || `<p class="muted small" style="padding:6px">${k === 'new' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : k === 'work' ? 'Перетащите сюда новый заказ — или откройте его и нажмите «Прочитал».' : 'Собранных пока нет.'}</p>`}</section>`).join('');
   };
-  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
-  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my)) return; S.today = r.today; orders = r.orders; draw(); };
+  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'), box = $('#fcols'), c = b && $('#fc-' + b.dataset.t); if (c) box.scrollTo({ left: c.offsetLeft - box.firstElementChild.offsetLeft, behavior: 'smooth' }); };
+  bindBoardDnd(view(), id => orders.find(o => o.id === id), async ([o, to]) => {
+    if (!floristMove(o, to)) { toast(to === 'ready' ? 'Сначала примите заказ: перетащите в «Собираю»' : 'Назад заказ не переносится', 'bad'); return; }
+    if (to === 'ready') { toast('Проверьте букет: отметьте 4 из 4 и нажмите «Букет собран»'); go('work/' + o.id); return; }
+    if (o.ack_rev) { toast('Заказ изменили — прочитайте изменения', 'bad'); go('work/' + o.id); return; }
+    try { await api('POST', `/orders/${o.id}/ack`, { rev: o.sent_rev }); toast(`№${o.number}: принят в работу`, 'good'); }
+    catch (e) { toast(errMsg(e), 'bad'); }
+    await load().catch(() => {});
+  }, { cards: '.fcols .fcard', box: '#fcols', can: floristMove, locked: o => fcol(o) === 'ready' });
+  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my) || S.dragging) return; S.today = r.today; orders = r.orders; draw(); };
   S.pollFn = load; startPoll(load, 8000); await load();
 };
 const CHECKS = ['Состав и количество совпадают с заказом', 'Упаковка выбрана как в заказе', 'Открытка вложена, текст проверен', 'Цветы свежие, без повреждений'];

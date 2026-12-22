@@ -383,3 +383,12 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .col.drop-ok.over{outline-color:var(--ok);outline-style:solid}
 .col.drop-no{opacity:.55}
 .col.drop-no.over{outline-color:var(--coral)}
+/* Канбан флориста: три колонки; на телефоне листаются вбок с «прилипанием» */
+.fcols{display:grid;grid-template-columns:repeat(3,minmax(280px,1fr));gap:14px;align-items:start;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}
+.fcols>.col{scroll-snap-align:start}
+.fcols .fcard{cursor:grab;-webkit-touch-callout:none;margin-bottom:10px}
+.fcard.dragging{opacity:.35}
+.fcard.ghost{position:fixed;left:0;top:0;z-index:60;pointer-events:none;margin:0;box-shadow:0 12px 30px rgba(0,0,0,.18)}
+.fcard .fwhat{font-size:18px;font-weight:600;margin:4px 0}
+.fjump{display:none;margin-bottom:10px}
+@media (max-width:900px){.fcols{grid-template-columns:repeat(3,86%);margin:0 -14px;padding:0 14px 6px;scroll-padding:0 14px}.fjump{display:flex}}
