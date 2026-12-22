@@ -26,7 +26,7 @@ def _done(server, d, o):
     _, fl = _staff(server, d, "florist")
     if o["status"] == "new":
         rev = _to_assembly(d, fl, o["id"])
-        fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": [True] * 4}, expect=200)
+        fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
     return d.post(f"/api/orders/{o['id']}/status", {"status": "done"}, expect=200).json()["order"]
 
 
@@ -147,7 +147,7 @@ def test_stock_returns_on_cancel_and_reconciles_after_assembly(server):
     rose, tape = _item(d, "Роза", 20, 1000), _item(d, "Лента", 5, 200, "рул")
     o = _order(server, d, items="", lines=[{"item_id": rose["id"], "qty": 10}, {"item_id": tape["id"], "qty": 1}], price=11000).json()["order"]
     rev = _to_assembly(d, fl, o["id"])
-    fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": [True] * 4}, expect=200)
+    fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
     assert (_qty(d, rose["id"]), _qty(d, tape["id"])) == (10, 4)
     # добавили роз и убрали ленту — досписано 5, лента вернулась
     d.patch(f"/api/orders/{o['id']}", {"lines": [{"item_id": rose["id"], "qty": 15}]}, expect=200)
@@ -165,7 +165,7 @@ def test_stock_returns_on_cancel_and_reconciles_after_assembly(server):
     d.post(f"/api/orders/{o['id']}/status", {"status": "new"}, expect=200)
     d.patch(f"/api/orders/{o['id']}", {"lines": [{"item_id": rose["id"], "qty": 3}]}, expect=200)
     rev = _to_assembly(d, fl, o["id"])
-    fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": [True] * 4}, expect=200)
+    fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
     assert _qty(d, rose["id"]) == 17
     d.post(f"/api/orders/{o['id']}/status", {"status": "cancelled", "return_stock": False}, expect=200)
     assert _qty(d, rose["id"]) == 17

@@ -57,7 +57,7 @@ def test_lines_from_stock_price_and_writeoff(server):
     d.patch(f"/api/orders/{o['id']}", {"lines": [{"item_id": rose["id"], "qty": 12}, {"item_id": ribbon["id"], "qty": 1}], "notify": True}, expect=200)
     fo = fl.get(f"/api/orders/{o['id']}").json()["order"]
     fl.post(f"/api/orders/{o['id']}/ack", {"rev": fo["sent_rev"]}, expect=200)
-    fl.post(f"/api/orders/{o['id']}/complete", {"rev": fo["sent_rev"], "checklist": [True] * 4}, expect=200)
+    fl.post(f"/api/orders/{o['id']}/complete", {"rev": fo["sent_rev"], "checklist": fl.checks(o['id'])}, expect=200)
     stock = {x["name"]: x["qty"] for x in d.get("/api/stock").json()["items"]}
     assert stock == {"Роза Эквадор": 0, "Лента": 2}
     ev = d.get(f"/api/orders/{o['id']}").json()["events"]
@@ -68,7 +68,7 @@ def test_lines_from_stock_price_and_writeoff(server):
     fo = fl.get(f"/api/orders/{o['id']}").json()["order"]
     assert fo["status"] == "assembling"
     fl.post(f"/api/orders/{o['id']}/ack", {"rev": fo["sent_rev"]}, expect=200)
-    fl.post(f"/api/orders/{o['id']}/complete", {"rev": fo["sent_rev"], "checklist": [True] * 4}, expect=200)
+    fl.post(f"/api/orders/{o['id']}/complete", {"rev": fo["sent_rev"], "checklist": fl.checks(o['id'])}, expect=200)
     assert {x["name"]: x["qty"] for x in d.get("/api/stock").json()["items"]} == stock
     # журнал изменений показывает состав словами, поиск находит по позиции
     edit = [e for e in ev if e["kind"] == "edit"][-1]["changes"][0]
@@ -117,7 +117,7 @@ def test_manager_can_also_be_florist(server):
     full = m.get(f"/api/orders/{o['id']}").json()["order"]
     assert "phone" in full  # как менеджер видит всё
     m.post(f"/api/orders/{o['id']}/ack", {"rev": full["sent_rev"]}, expect=200)
-    r = m.post(f"/api/orders/{o['id']}/complete", {"rev": full["sent_rev"], "checklist": [True] * 4}, expect=200).json()["order"]
+    r = m.post(f"/api/orders/{o['id']}/complete", {"rev": full["sent_rev"], "checklist": m.checks(o['id'])}, expect=200).json()["order"]
     assert r["status"] == "ready" and "phone" in r
     # очередь «К сборке» для совмещающего — только переданные флористу заказы
     unsent = _order(server, m, items="Не отправлен").json()["order"]
