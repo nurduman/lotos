@@ -11,7 +11,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import asyncpg
 
@@ -171,7 +171,9 @@ def main():
     if not a.dsn:
         sys.exit("Нужен адрес владельца БД: --dsn или MIGRATE_DATABASE_URL")
     dsn = a.dsn.replace("postgresql+asyncpg://", "postgresql://")
-    d_to = date.fromisoformat(a.d_to) if a.d_to else date.today() + timedelta(days=1)
+    # «сегодня» — по времени студии (как в приложении), а не по часам сервера: иначе ночью теряется текущий день
+    today = datetime.now(timezone(timedelta(hours=int(os.environ.get("TZ_OFFSET_HOURS", "5"))))).date()
+    d_to = date.fromisoformat(a.d_to) if a.d_to else today + timedelta(days=1)
     d_from = date.fromisoformat(a.d_from) if a.d_from else d_to - timedelta(days=a.days)
     m = asyncio.run(collect(dsn, d_from, d_to))
     print(json.dumps(m, ensure_ascii=False, default=str, indent=1) if a.json else report(m, d_from, d_to))

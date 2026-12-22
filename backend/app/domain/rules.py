@@ -3,6 +3,9 @@ import re
 from datetime import date, datetime
 
 CHANNELS = ["Instagram", "WhatsApp", "Telegram", "Телефон", "Kaspi", "Flowwow", "Магазин"]
+# Каналы, которые студия может добавить к своему списку одним нажатием (сам список студия правит в настройках)
+CHANNEL_SUGGEST = ["Wolt", "Glovo", "2GIS", "Сайт", "TikTok", "Facebook", "Яндекс Еда", "Рекомендация"]
+MAX_CHANNELS = 30
 PAYS = ["Не оплачено", "Предоплата", "Оплачено"]
 PAY_METHODS = ["Kaspi", "Наличные", "Карта", "Перевод"]
 DELIVERY = {"delivery": "Доставка", "pickup": "Самовывоз"}
@@ -15,15 +18,20 @@ LABELS = {
     "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
     "items": "Состав", "pack": "Упаковка", "card": "Открытка", "comment": "Комментарий",
-    "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
+    "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
 }
 TRACKED = list(LABELS)
 # какие изменения важны флористу (остальное — внутренние)
 # изменения только этих полей — «оплата», а не правка заказа: флористу не важны и не делают заказ «изменённым»
 PAYMENT_FIELDS = {"paid", "pay", "pay_method"}
-FLORIST_FIELDS = {"due_date", "due_time", "items", "pack", "card", "comment", "delivery", "recipient_name"}
+FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "pack", "card", "comment", "delivery", "recipient_name"}
 
-MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 300, "comment": 300}
+# Структурированный адрес доставки: из частей сервер собирает строку addr (её видят поиск, дубли, курьер и WhatsApp)
+CITIES = {"Алматы": (76.9286, 43.2567), "Астана": (71.4704, 51.1605)}  # центр города: точка поиска подсказок 2GIS
+ADDR_KINDS = {"flat": "Квартира", "house": "Частный дом", "office": "Офис", "other": "Другое"}
+ADDR_PARTS = {"city": 40, "street": 120, "house": 20, "entrance": 10, "floor": 10, "apt": 20, "intercom": 20, "kind": 10}
+
+MAXLEN = {"name": 120, "recipient_name": 120, "addr": 200, "items": 300, "pack": 60, "card": 500, "comment": 300}
 
 
 def normalize_phone(raw: str) -> str | None:
@@ -52,8 +60,11 @@ def parse_time(raw: str) -> str | None:
     return f"{h:02d}:{mi:02d}"
 
 
-def validate_order(data: dict, today: date, require_all: bool = True, allow_past: bool = False) -> tuple[dict, dict]:
-    """Возвращает (чистые поля, ошибки по полям). Ошибки — на русском, для показа пользователю."""
+def validate_order(data: dict, today: date, require_all: bool = True, allow_past: bool = False,
+                   channels: list[str] | None = None) -> tuple[dict, dict]:
+    """Возвращает (чистые поля, ошибки по полям). Ошибки — на русском, для показа пользователю.
+    channels — список каналов студии (по умолчанию CHANNELS). Строки состава (lines) проверяются здесь только
+    по форме; что позиции есть на складе, проверяет обработчик (resolve_lines)."""
     clean: dict = {}
     errors: dict = {}
 
@@ -66,11 +77,31 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
         else:
             clean["delivery"] = data["delivery"]
     pickup = clean.get("delivery") == "pickup"
+    if has("lines"):
+        lines, err = parse_lines(data["lines"])
+        if err:
+            errors["lines"] = err
+        else:
+            clean["lines"] = lines
+    has_lines = bool(clean.get("lines"))
+    if has("addr_parts") and not pickup:
+        parts, err = parse_addr_parts(data["addr_parts"])
+        if err:
+            errors.update(err)
+        elif parts:
+            clean["addr_parts"] = parts
+            data = {**data, "addr": compose_addr(parts)}  # строка адреса всегда из частей, если они есть
+    if pickup and (has("addr_parts") or has("addr")):
+        clean["addr_parts"] = {}
     for k in ("name", "addr", "items"):
         if has(k) or require_all:
             v = str(data.get(k) or "").strip()
             if not v and k == "addr" and pickup:
                 clean[k] = ""  # самовывоз: адрес не нужен
+            elif not v and k == "addr" and any(e.startswith("addr_") for e in errors):
+                pass  # ошибка уже показана у нужной части адреса
+            elif not v and k == "items" and has_lines:
+                clean[k] = ""  # состав выбран из склада, описание необязательно
             elif not v:
                 errors[k] = {"name": "Укажите имя заказчика", "addr": "Укажите адрес доставки", "items": "Укажите состав букета"}[k]
             elif len(v) > MAXLEN[k]:
@@ -117,7 +148,7 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
         else:
             clean["due_time"] = t
     if has("channel"):
-        if data["channel"] not in CHANNELS:
+        if data["channel"] not in (channels or CHANNELS):
             errors["channel"] = "Неизвестный канал"
         else:
             clean["channel"] = data["channel"]
@@ -177,7 +208,106 @@ def settle_payment(clean: dict, old: dict | None = None) -> dict:
     return {}
 
 
+def parse_addr_parts(raw) -> tuple[dict, dict]:
+    """Части адреса из формы. Пустой объект — адрес введён одной строкой (старые клиенты API, Kaspi, разбор чата).
+    Ошибки — по ключам addr_<часть>, чтобы форма подсветила нужное поле."""
+    if raw in (None, "", {}):
+        return {}, {}
+    if not isinstance(raw, dict) or set(raw) - set(ADDR_PARTS):
+        return {}, {"addr": "Неверный адрес"}
+    parts, errors = {}, {}
+    for k, mx in ADDR_PARTS.items():
+        v = re.sub(r"\s+", " ", str(raw.get(k) or "")).strip()
+        if len(v) > mx:
+            errors["addr_" + k] = f"Слишком длинно (максимум {mx} символов)"
+        elif v:
+            parts[k] = v
+    if not parts:
+        return {}, {}
+    if parts.get("kind", "flat") not in ADDR_KINDS:
+        errors["addr_kind"] = "Выберите тип здания"
+    if not parts.get("street"):
+        errors["addr_street"] = "Укажите улицу или микрорайон"
+    if not parts.get("house"):
+        errors["addr_house"] = "Укажите номер дома"
+    return ({} if errors else parts), errors
+
+
+def compose_addr(p: dict) -> str:
+    """«Алматы, ул. Абая, 10, подъезд 2, этаж 5, кв. 12, домофон 12К» — одна строка для курьера и поиска."""
+    kind = p.get("kind", "flat")
+    out = [p.get("city", ""), p.get("street", ""), p.get("house", "")]
+    if kind == "house":
+        out.append("частный дом")
+    if p.get("entrance"):
+        out.append(f"подъезд {p['entrance']}")
+    if p.get("floor"):
+        out.append(f"этаж {p['floor']}")
+    if p.get("apt"):
+        out.append(("офис " if kind == "office" else "кв. ") + p["apt"])
+    if p.get("intercom"):
+        out.append(f"домофон {p['intercom']}")
+    return ", ".join(x for x in out if x)[: MAXLEN["addr"]]
+
+
+def parse_lines(raw) -> tuple[list[dict], str | None]:
+    """Строки состава из формы: [{item_id, qty}]. Одна позиция — одна строка (повторы складываются)."""
+    if not isinstance(raw, list):
+        return [], "Неверный состав"
+    if len(raw) > 30:
+        return [], "Не больше 30 позиций"
+    out: dict[str, int] = {}
+    for x in raw:
+        if not isinstance(x, dict):
+            return [], "Неверный состав"
+        iid = str(x.get("item_id") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", iid):
+            return [], "Выберите позицию со склада"
+        try:
+            q = int(x.get("qty"))
+        except (TypeError, ValueError):
+            return [], "Количество — целое число"
+        if not 1 <= q <= 999:
+            return [], "Количество от 1 до 999"
+        out[iid.lower()] = out.get(iid.lower(), 0) + q
+    if any(q > 999 for q in out.values()):
+        return [], "Количество от 1 до 999"
+    return [{"item_id": k, "qty": q} for k, q in out.items()], None
+
+
+def lines_text(lines) -> str:
+    """«Розы красные × 5 шт, Лента × 1 рул» — для журнала изменений, поиска и флориста."""
+    return ", ".join(f"{x.get('name', '?')} × {x.get('qty')} {x.get('unit', '')}".strip() for x in (lines or []))
+
+
+def lines_total(lines) -> int:
+    """Сумма состава по ценам склада, зафиксированным при сохранении заказа (тенге, целое)."""
+    return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (lines or []))
+
+
+def clean_channels(raw) -> tuple[list[str] | None, str | None]:
+    """Список каналов студии: непустые уникальные названия до 30 символов, от 1 до MAX_CHANNELS штук."""
+    if not isinstance(raw, list):
+        return None, "Неверный список каналов"
+    out: list[str] = []
+    for x in raw:
+        v = re.sub(r"\s+", " ", str(x or "")).strip()
+        if not v:
+            continue
+        if len(v) > 30:
+            return None, f"«{v[:30]}…» — слишком длинное название (до 30 символов)"
+        if v.lower() not in [o.lower() for o in out]:
+            out.append(v)
+    if not out:
+        return None, "Оставьте хотя бы один канал"
+    if len(out) > MAX_CHANNELS:
+        return None, f"Не больше {MAX_CHANNELS} каналов"
+    return out, None
+
+
 def _norm(v) -> str:
+    if isinstance(v, list):
+        return lines_text(v)
     return str(v if v is not None else "").strip()
 
 
@@ -195,6 +325,8 @@ def diff_order(old: dict, new: dict) -> list[dict]:
 
 def norm_addr(a: str) -> str:
     a = (a or "").lower().replace("ё", "е")
+    # подъезд, этаж и домофон не меняют адрес: «Абая 10, кв 5» и «Алматы, Абая, 10, подъезд 2, кв. 5» — одно место
+    a = re.sub(r"\b(?:подъезд|этаж|домофон)\s*[^,\s]+|\bчастный дом\b|^\s*(?:г\.?\s*)?(?:алматы|астана)\b", " ", a)
     a = re.sub(r"\b(улица|ул|проспект|пр-т|пр|мкр|микрорайон|дом|д|квартира|кв|кабинет|офис)\b\.?", " ", a)
     return re.sub(r"[^a-zа-я0-9]+", "", a)
 
@@ -321,3 +453,63 @@ def parse_message(text: str, today: date) -> dict:
         r["delivery"], tags["delivery"] = "pickup", "check"
     required = ["name", "phone", "due_date", "due_time", "items"] + ([] if r.get("delivery") == "pickup" else ["addr"])
     return {"fields": r, "tags": tags, "missing": [k for k in required if k not in r]}
+
+
+# ---------------- важные даты заказчика ----------------
+_MDAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def validate_client_date(data: dict, this_year: int) -> tuple[dict, dict]:
+    """{title, date: 'ГГГГ-ММ-ДД' или 'ММ-ДД', remind_days?, recipient_id?} → (поля, ошибки). Год необязателен."""
+    clean, errors = {}, {}
+    title = " ".join(str(data.get("title") or "").split())
+    if not title:
+        errors["title"] = "Что за дата? Например, «День рождения мамы»"
+    elif len(title) > 80:
+        errors["title"] = "Слишком длинно (максимум 80 символов)"
+    else:
+        clean["title"] = title
+    m = re.fullmatch(r"(?:(\d{4})-)?(\d{2})-(\d{2})", str(data.get("date") or "").strip())
+    if not m:
+        errors["date"] = "Укажите день и месяц"
+    else:
+        y, mo, d = (int(m.group(1)) if m.group(1) else None), int(m.group(2)), int(m.group(3))
+        if not (1 <= mo <= 12 and 1 <= d <= _MDAYS[mo - 1]) or (y is not None and not 1900 <= y <= this_year):
+            errors["date"] = "Такой даты нет"
+        elif y is not None and mo == 2 and d == 29 and not (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)):
+            errors["date"] = "Такой даты нет"
+        else:
+            clean.update(month=mo, day=d, year=y)
+    try:
+        rd = int(data.get("remind_days", 3))
+        if not 0 <= rd <= 30:
+            raise ValueError
+        clean["remind_days"] = rd
+    except (TypeError, ValueError):
+        errors["remind_days"] = "За сколько дней напомнить: от 0 до 30"
+    return clean, errors
+
+
+def next_occurrence(month: int, day: int, today: date) -> date:
+    """Ближайший (сегодня или позже) день с этим числом и месяцем. 29 февраля в невисокосный год — 28 февраля."""
+    for y in (today.year, today.year + 1):
+        try:
+            d = date(y, month, day)
+        except ValueError:
+            d = date(y, month, 28)
+        if d >= today:
+            return d
+    return d
+
+
+def upcoming_dates(rows: list[dict], today: date, days: int = 14) -> list[dict]:
+    """Даты в ближайшие days дней, кроме уже отработанных в этом году. due — пора связаться (в пределах remind_days)."""
+    out = []
+    for r in rows:
+        nd = next_occurrence(r["month"], r["day"], today)
+        left = (nd - today).days
+        if left > days or r.get("done_year") == nd.year:
+            continue
+        out.append({**r, "next": nd.isoformat(), "days_left": left, "due": left <= r["remind_days"],
+                    "age": nd.year - r["year"] if r.get("year") else None})
+    return sorted(out, key=lambda x: (x["days_left"], x["title"]))

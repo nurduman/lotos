@@ -1,9 +1,11 @@
 """Сквозной тест в настоящем Chrome: три сценария теста + навигация, ссылки, мобильная версия, обрыв связи."""
+import os
 import re, sys, time
 from playwright.sync_api import sync_playwright, expect
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
-OUT = "/home/claude/crm/e2e/shots/"
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+OUT = os.environ.get("E2E_OUT", "/tmp/e2e-shots/full") + "/"
 results, problems = [], []
 
 
@@ -31,8 +33,9 @@ def demo(browser, role, vp, tag):
     return ctx, pg
 
 
+os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
-    br = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    br = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
     D = {"width": 1366, "height": 850}
     M = {"width": 390, "height": 844}
 
@@ -54,7 +57,8 @@ with sync_playwright() as p:
     mg.fill("#msg", "Добрый день! Нужны 15 розовых пионов на завтра к 18:00. Привезти на ул. Абая 10, кв. 5. Упаковка белая. Открытку напишите: «Люблю тебя»")
     mg.click("#parse"); mg.wait_for_function("document.querySelector('#f-items').value.length > 0")
     check("разбор: состав", mg.input_value("#f-items") == "Пионы розовые, 15 шт.")
-    check("разбор: адрес", mg.input_value("#f-addr") == "ул. Абая 10, кв. 5")
+    check("разбор: адрес по полям", (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt")) == ("ул. Абая", "10", "5"),
+          (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt")))
     check("разбор: время", mg.input_value("#f-due_time") == "18:00")
     check("разбор: имя из чата", mg.input_value("#f-name") == "Асель М.")
     check("разбор: телефон помечен «заполните»", "заполните" in mg.inner_text('[data-fld="phone"]'))
@@ -140,7 +144,7 @@ with sync_playwright() as p:
     mg.locator("a.list-row", has_text="Алия").click(); mg.wait_for_selector("[data-rep]")
     check("клиент: история заказов", mg.locator("[data-rep]").count() == 2)
     mg.locator("[data-rep]").first.click(); mg.wait_for_selector("#f-items")
-    check("«Повторить» подставляет состав и адрес", "Розы красные" in mg.input_value("#f-items") and "Абая" in mg.input_value("#f-addr"))
+    check("«Повторить» подставляет состав и адрес", "Розы красные" in mg.input_value("#f-items") and "Абая" in mg.input_value("#ap-street") and (mg.input_value("#ap-house"), mg.input_value("#ap-apt")) == ("12", "12"), (mg.input_value("#ap-street"), mg.input_value("#ap-house"), mg.input_value("#ap-apt"), mg.input_value("#f-addr")))
     mg.screenshot(path=OUT + "14_repeat.png")
 
     # ---------- менеджер: телефон ----------

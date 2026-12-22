@@ -9,14 +9,21 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'stock', 'log', 'team', 'more'];
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
 const PAGES_BY_ROLE = { manager: MANAGER_PAGES, florist: FLORIST_PAGES, director: DIRECTOR_PAGES };
 const ROLE_RU = { manager: 'Менеджер', florist: 'Флорист', director: 'Директор' };
+const roleText = (u = S.user) => ROLE_RU[u.role] + ((u.roles ? u.roles.includes('florist') : u.also_florist) && u.role !== 'florist' ? ' и флорист' : '');
 const isMgr = () => ['manager', 'director'].includes(S.user?.role);
+/* Роли пользователя: основная плюс «ещё и флорист» у менеджера или директора (права проверяет сервер) */
+const hasRole = r => (S.user?.roles || [S.user?.role]).includes(r);
+const alsoFlorist = () => S.user?.role !== 'florist' && hasRole('florist');
 const home = () => ({ florist: 'assembly', director: 'fin' }[S.user?.role] || 'board');
+const allowedPages = () => [...new Set([...(PAGES_BY_ROLE[S.user.role] || []), ...(hasRole('florist') ? FLORIST_PAGES : []),
+  ...(isMgr() ? ['roles'] : []), ...(S.user.role === 'director' ? ['channels', 'integrations'] : [])])];
+const chans = () => S.tenant?.channels || S.cfg?.channels || [];
 
 /* ---------- иконки ---------- */
 const IC = {
@@ -39,6 +46,8 @@ const TZ = 'Asia/Almaty';
 const fmtPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 11 ? `+${d[0]} ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7, 9)} ${d.slice(9)}` : p || ''; };
 const money = n => `${Number(n || 0).toLocaleString('ru-RU')} ₸`;
 function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+const plural = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
+const fmtDate = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 function fmtDay(iso, today = S.today) {
   if (!iso) return '';
   if (iso === today) return 'Сегодня';
@@ -66,6 +75,24 @@ function payText(o) {
   return 'Не оплачено';
 }
 const payBadge = o => `<span class="badge ${PAY_CLS[o.pay] || ''}">${esc(payText(o))}</span>`;
+/* Сколько минут до времени заказа по часам студии (Алматы) */
+function minsLeft(o) {
+  const now = new Date().toLocaleString('sv-SE', { timeZone: TZ }).replace(' ', 'T').slice(0, 16);
+  return Math.round((Date.parse(`${o.due_date}T${o.due_time}Z`) - Date.parse(now + 'Z')) / 60000);
+}
+const fmtMins = m => (m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
+function dueBadge(o, statuses = ['new', 'assembling', 'ready']) {
+  if (!statuses.includes(o.status)) return '';
+  const m = minsLeft(o);
+  if (m > 120) return '';
+  if (m < 0) return `<span class="badge b-alert">Опаздывает на ${fmtMins(-m)}</span>`;
+  return `<span class="badge ${m <= 30 ? 'b-alert' : 'b-warn'}">Через ${fmtMins(m)}</span>`;
+}
+const QUESTION_BADGE = { open: '<span class="badge b-alert">Вопрос флориста</span>', answered: '' };
+const waLink = (phone, text) => `https://wa.me/${String(phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+/* Переписка флориста с менеджером по заказу: вопросы и ответы из журнала заказа */
+const qaThread = events => events.filter(e => e.kind === 'question' || e.kind === 'answer')
+  .map(e => `<div class="qa ${e.kind}"><div class="qa-h">${e.kind === 'question' ? 'Вопрос флориста' : 'Ответ менеджера'} · ${esc(e.actor_name)} · ${fmtWhen(e.at)}</div><div>${esc(e.text)}</div></div>`).join('');
 const phoneLink = p => (p ? `<a href="tel:${esc(p)}">${esc(fmtPhone(p))}</a>` : '');
 const diffHtml = changes => `<ul class="diff">${changes.map(c => `<li><b>${esc(c.label)}:</b> <s>${esc(changeVal(c.field, c.was))}</s> → <b>${esc(changeVal(c.field, c.now))}</b></li>`).join('')}</ul>`;
 
@@ -152,7 +179,7 @@ function setSession(res) {
   store.set('crm_token', res.token);
 }
 function logout(expired = false) {
-  S.token = S.user = S.tenant = null; store.set('crm_token', null); stopPoll();
+  S.token = S.user = S.tenant = null; S.kaspi = undefined; store.set('crm_token', null); stopPoll();
   $('#app').innerHTML = '';
   if (expired) toast('Сессия закончилась. Войдите заново.', 'bad');
   go('login', null, true);
@@ -176,23 +203,26 @@ const NAV = {
 };
 const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
   director: [['fin', 'Обзор', 'chart'], ['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['money', 'Деньги', 'wallet'], ['more', 'Ещё', 'more']] };
+/* Менеджеру, который ещё и собирает букеты, «К сборке» видна в меню и на нижней панели */
+const navFor = role => alsoFlorist() ? NAV[role].flatMap(x => x[0] === 'new' ? [x, ['assembly', 'К сборке', 'flower']] : [x]) : NAV[role];
+const tabsFor = role => alsoFlorist() && role === 'manager' ? TABS.manager.map(x => x[0] === 'stock' ? ['assembly', 'Сборка', 'flower'] : x) : TABS[role];
 function renderShell(active) {
-  const role = S.user.role;
-  if ($('#view') && $('.shell')?.dataset.role === role + S.user.id) { setActive(active); return; }
+  const role = S.user.role, key = role + S.user.id + (S.user.roles || []).join();
+  if ($('#view') && $('.shell')?.dataset.role === key) { setActive(active); return; }
   const link = ([k, l, i]) => k === '-' ? `<div class="nav-h">${l}</div>` : `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
-  $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${role + S.user.id}">
+  $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${key}">
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
-      <nav class="nav" aria-label="Разделы">${NAV[role].map(link).join('')}</nav>
-      <div class="me"><b>${esc(S.user.name)}</b><span>${ROLE_RU[role]} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
-    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${ROLE_RU[role]}</span></div>
+      <nav class="nav" aria-label="Разделы">${navFor(role).map(link).join('')}</nav>
+      <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
+    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${roleText()}</span></div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
-      <nav class="tabbar nav" aria-label="Разделы">${TABS[role].map(link).join('')}</nav></div></div>`;
+      <nav class="tabbar nav" aria-label="Разделы">${tabsFor(role).map(link).join('')}</nav></div></div>`;
   $('#logout1').onclick = () => logout();
   $('#skip').onclick = () => $('#main').focus();
   setActive(active);
 }
 function setActive(k) {
-  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly' }[k];
+  const parent = { order: 'board', new: 'board', client: 'clients', work: 'assembly', roles: 'team', channels: 'team', integrations: 'team' }[k];
   $$('[data-nav]').forEach(a => {
     const inBar = !!a.closest('.tabbar'), keys = $$('[data-nav]', a.parentElement).map(x => x.dataset.nav);
     const target = keys.includes(k) ? k : parent && keys.includes(parent) ? parent : inBar ? 'more' : k;
@@ -221,7 +251,7 @@ async function route() {
   $('#modal-root').innerHTML = '';
   if (!S.token) { if (name !== 'login') return go('login', null, true); return pages.login(); }
   if (name === 'login' || !name) return go(home(), null, true);
-  const allowed = PAGES_BY_ROLE[S.user.role] || [];
+  const allowed = allowedPages();
   if (!allowed.includes(name)) { if (pages[name]) toast('Этот раздел недоступен для вашей роли', 'bad'); return go(home(), null, true); }
   renderShell(name);
   window.scrollTo(0, 0);
@@ -267,16 +297,16 @@ const PACKS = ['Крафт', 'Белая', 'Цветная', 'Коробка', '
 const OF = {
   name: { label: 'Имя заказчика', ph: 'Кто заказывает и платит', req: 1 },
   phone: { label: 'Телефон заказчика', ph: '+7 700 000 00 00', req: 1, type: 'tel' },
-  channel: { label: 'Откуда заказ', select: () => S.cfg.channels },
+  channel: { label: 'Откуда заказ', select: () => chans() },
   recipient_name: { label: 'Имя получателя', ph: 'Кому вручить букет' },
   recipient_phone: { label: 'Телефон получателя', ph: '+7 700 000 00 00', type: 'tel', hint: 'Курьер позвонит получателю, а не заказчику' },
   due_date: { label: 'Дата', req: 1, type: 'date' },
   due_time: { label: 'Время', req: 1, type: 'time' },
   addr: { label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
-  comment: { label: 'Комментарий', ph: 'Домофон, этаж, позвонить заранее', full: 1 },
-  items: { label: 'Состав букета', ph: 'Розы красные, 15 шт.', req: 1, full: 1, area: 1 },
+  comment: { label: 'Комментарий', ph: 'Позвонить за 30 минут, оставить у охраны', full: 1 },
+  items: { label: 'Описание букета', ph: 'Монобукет в шляпной коробке; или состав, если цветов нет в списке', full: 1, area: 1, max: 300, hint: 'Обязательно, если не выбрали цветы со склада' },
   pack: { label: 'Упаковка', ph: 'Крафт', list: 'packs' },
-  card: { label: 'Текст открытки', ph: 'С днём рождения!' },
+  card: { label: 'Текст открытки', ph: 'С днём рождения, мама! Пусть каждый день будет таким же ярким, как эти цветы.', full: 1, area: 1, rows: 4, max: 500, hint: 'До 500 символов. Флорист перепишет текст на открытку как есть' },
   price: { label: 'Сумма заказа, ₸', ph: '0', type: 'number' },
   paid: { label: 'Уже внесено, ₸', ph: '0', type: 'number', hint: 'Предоплата или вся сумма' },
   pay_method: { label: 'Как оплатили', select: () => ['', ...(S.cfg.pay_methods || [])], none: 'Не указано' },
@@ -286,7 +316,7 @@ function fieldHtml(f, v = '') {
   const id = 'f-' + f.k; v = v ?? '';
   let input;
   if (f.select) input = `<select id="${id}" data-f="${f.k}">${f.select().map(p => `<option value="${esc(p)}" ${p === v ? 'selected' : ''}>${esc(p || f.none || '—')}</option>`).join('')}</select>`;
-  else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="2" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''}>${esc(v)}</textarea>`;
+  else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="${f.rows || 2}" ${f.max ? `maxlength="${f.max}"` : ''} placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''}>${esc(v)}</textarea>`;
   else input = `<input id="${id}" data-f="${f.k}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''} ${f.list ? `list="${f.list}"` : ''} ${f.type === 'date' ? `min="${S.today}"` : ''} ${f.type === 'number' ? 'min="0" step="500" inputmode="numeric"' : ''} ${f.type === 'tel' ? 'inputmode="tel"' : ''} autocomplete="off">`;
   return `<div class="fld" data-fld="${f.k}" ${f.full ? 'style="grid-column:1/-1"' : ''}><label for="${id}">${esc(f.label)}${f.req ? '<span class="req" aria-hidden="true"> *</span>' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button></div>' : ''}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
 }
@@ -308,16 +338,173 @@ function orderFormHtml(v = {}, { edit = false } = {}) {
       <div class="grid2 ${other ? '' : 'hide'}" id="rcp-box" style="margin-top:12px">${fh('recipient_name')}${fh('recipient_phone')}</div></fieldset>
     <fieldset class="sect"><legend><span class="sn" aria-hidden="true">3</span>Получение</legend>
       ${seg('delivery', [['delivery', 'Доставка'], ['pickup', 'Самовывоз']], pickup ? 'pickup' : 'delivery', 'Способ получения')}<input type="hidden" data-f="delivery" value="${pickup ? 'pickup' : 'delivery'}">
-      <div class="grid2" style="margin-top:12px">${fh('due_date')}${fh('due_time')}<div id="addr-box" class="${pickup ? 'hide' : ''}" style="grid-column:1/-1">${fh('addr')}</div>${fh('comment')}</div></fieldset>
-    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">4</span>Букет</legend><div class="grid2">${fh('items')}${fh('pack')}${fh('card')}</div></fieldset>
+      <div class="grid2" style="margin-top:12px">${fh('due_date')}${fh('due_time')}<div id="addr-box" class="${pickup ? 'hide' : ''}" style="grid-column:1/-1">${addrHtml(v)}</div>${fh('comment')}</div></fieldset>
+    <fieldset class="sect"><legend><span class="sn" aria-hidden="true">4</span>Букет</legend><div class="grid2">
+      <div class="fld" data-fld="lines" style="grid-column:1/-1"><span class="lbl" id="lines-l">Цветы и материалы со склада</span>
+        <div id="lines-box" class="lines" role="group" aria-labelledby="lines-l"></div><input type="hidden" data-f="lines" value="${esc(linesVal(v.lines))}">
+        <div class="row wrap lines-foot"><button type="button" class="btn sm" id="line-add">+ Добавить цветок или материал</button><span id="lines-sum" class="small" aria-live="polite"></span></div></div>
+      ${fh('items')}${fh('pack')}${fh('card')}</div></fieldset>
     <fieldset class="sect"><legend><span class="sn" aria-hidden="true">5</span>Оплата</legend><div class="grid2">${fh('price')}${fh('paid')}${fh('pay_method')}
       <div class="fld"><span class="lbl">Быстро отметить</span><div class="chips" id="pay-quick"><button type="button" class="chip" data-pq="0">Не оплачено</button><button type="button" class="chip" data-pq="full">Оплачено полностью</button></div></div></div>
       <div class="paysum" id="paysum" aria-live="polite"></div></fieldset>
     <datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist></div>`;
 }
-function bindOrderForm(root) {
+/* Адрес доставки по частям: город, улица и дом (с подсказками), подъезд, этаж, квартира, домофон, тип здания.
+   Строку адреса для курьера собирает сервер; в форме она нужна только для проверки дублей. */
+const ADDR_KINDS = [['flat', 'Квартира'], ['house', 'Частный дом'], ['office', 'Офис'], ['other', 'Другое']];
+const AP = ['city', 'street', 'house', 'entrance', 'floor', 'apt', 'intercom', 'kind'];
+const cities = () => { const c = S.tenant?.cities || ['Алматы', 'Астана'], my = S.tenant?.city; return my && !c.includes(my) ? [my, ...c] : c; };
+/* «г. Алматы, ул. Абая 10, кв. 5, подъезд 2» → части (для старых заказов и разбора переписки; менеджер проверит) */
+function splitAddr(text) {
+  let a = ` ${text || ''} `; const p = {};
+  const take = (re, k) => { const m = a.match(re); if (m) { p[k] = m[1]; a = a.replace(m[0], ' '); } };
+  take(/(?:кв\.?|квартира)\s*([\w\/-]{1,10})/i, 'apt');
+  if (!p.apt) { take(/(?:офис|оф\.)\s*([\w\/-]{1,10})/i, 'apt'); if (p.apt) p.kind = 'office'; }
+  take(/(?:подъезд|под\.)\s*(\d{1,3})/i, 'entrance');
+  take(/(?:этаж|эт\.)\s*(\d{1,3})/i, 'floor');
+  take(/домофон\s*([^,\s]{1,20})/i, 'intercom');
+  if (/частный дом/i.test(a)) { p.kind = 'house'; a = a.replace(/частный дом/i, ' '); }
+  const c = cities().find(x => new RegExp(`(^|[\\s,])(г\\.\\s*)?${x}([\\s,]|$)`, 'i').test(a));
+  if (c) { p.city = c; a = a.replace(new RegExp(`(г\\.\\s*)?${c}`, 'i'), ' '); }
+  a = a.replace(/[\s,]+$/, '').replace(/^[\s,]+/, '');
+  const h = a.match(/^(.*?)[\s,]+(?:д\.?|дом)?\s*(\d+[\wа-я]?(?:\/\d+[\wа-я]?)?)$/i);
+  if (h) { p.street = h[1].replace(/[\s,]+$/, ''); p.house = h[2]; } else if (a) p.street = a;
+  return p;
+}
+const addrParts = v => (v.addr_parts && Object.keys(v.addr_parts).length ? { ...v.addr_parts } : v.addr ? splitAddr(v.addr) : {});
+function addrHtml(v = {}) {
+  const p = addrParts(v), kind = p.kind || 'flat', city = p.city || S.tenant?.city || 'Алматы';
+  const part = (k, label, attrs = '') => `<div class="fld ap-${k}" data-fld="addr_${k}"><label for="ap-${k}">${label}</label><input id="ap-${k}" type="text" data-ap="${k}" value="${esc(p[k] || '')}" autocomplete="off" ${attrs}></div>`;
+  return `<div class="fld addr" data-fld="addr"><span class="lbl" id="addr-l">Адрес доставки<span class="req" aria-hidden="true"> *</span><span class="tag" data-tag="addr"></span></span>
+    <div class="addr-grid" role="group" aria-labelledby="addr-l" data-kind="${kind}">
+      <div class="fld ap-city" data-fld="addr_city"><label for="ap-city">Город</label><select id="ap-city" data-ap="city">${[...new Set([city, ...cities()])].map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="fld ap-kind" data-fld="addr_kind"><label for="ap-kind">Тип здания</label><select id="ap-kind" data-ap="kind">${ADDR_KINDS.map(([k, l]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="fld ap-street" data-fld="addr_street"><label for="ap-street">Улица или микрорайон</label><div class="ac"><input id="ap-street" type="text" data-ap="street" value="${esc(p.street || '')}" placeholder="Начните вводить: Абая 10" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ap-list" maxlength="120"><ul class="ac-list hide" id="ap-list" role="listbox" aria-label="Подсказки адреса"></ul></div></div>
+      ${part('house', 'Дом', 'maxlength="20" placeholder="10/1"')}
+      ${part('entrance', 'Подъезд', 'maxlength="10" inputmode="numeric"')}${part('floor', 'Этаж', 'maxlength="10" inputmode="numeric"')}
+      ${part('apt', kind === 'office' ? 'Офис' : 'Квартира', 'maxlength="20"')}${part('intercom', 'Домофон', 'maxlength="20" placeholder="Код или номер"')}
+    </div><div class="hint" id="ap-hint" aria-live="polite"></div>
+    <input type="hidden" id="f-addr" data-f="addr" value="${esc(v.addr || '')}"><input type="hidden" data-f="addr_parts" value="${esc(apVal(v.addr_parts && Object.keys(v.addr_parts).length ? p : null))}"></div>`;
+}
+const apVal = p => (p ? JSON.stringify(Object.fromEntries(AP.filter(k => p[k]).map(k => [k, p[k]]))) : '');
+const composeAddr = p => [p.city, p.street, p.house, p.kind === 'house' && 'частный дом', p.entrance && `подъезд ${p.entrance}`, p.floor && `этаж ${p.floor}`,
+  p.apt && (p.kind === 'office' ? 'офис ' : 'кв. ') + p.apt, p.intercom && `домофон ${p.intercom}`].filter(Boolean).join(', ');
+function bindAddr(form) {
+  const box = $('.addr', form); if (!box) return;
+  const grid = $('.addr-grid', box), list = $('#ap-list', box), street = $('#ap-street', box), hint = $('#ap-hint', box);
+  const hAddr = $('[data-f=addr]', box), hParts = $('[data-f=addr_parts]', box);
+  let items = [], active = -1, timer, seq = 0;
+  const read = () => {
+    const p = Object.fromEntries(AP.map(k => [k, $(`[data-ap=${k}]`, box).value.trim().replace(/\s+/g, ' ')]));
+    if (p.kind === 'house') p.entrance = p.floor = p.apt = ''; // у частного дома нет подъезда и квартиры
+    return p;
+  };
+  const sync = (quiet = false) => {
+    const p = read(), any = p.street || p.house || p.apt || p.entrance;
+    hParts.value = any ? apVal(p) : ''; hAddr.value = any ? composeAddr(p) : '';
+    grid.dataset.kind = p.kind; $('label[for=ap-apt]', box).textContent = p.kind === 'office' ? 'Офис' : 'Квартира';
+    if (!quiet) hAddr.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const close = () => { list.classList.add('hide'); street.setAttribute('aria-expanded', 'false'); street.removeAttribute('aria-activedescendant'); active = -1; };
+  const draw = () => {
+    if (!items.length) return close();
+    list.innerHTML = items.map((x, i) => `<li role="option" id="ap-o${i}" data-i="${i}" aria-selected="${i === active}"><b>${esc(x.street)}${x.house ? ', ' + esc(x.house) : ''}</b>${x.source === 'history' ? `<span>${esc([x.apt && (x.kind === 'office' ? 'офис ' : 'кв. ') + x.apt, 'уже возили'].filter(Boolean).join(' · '))}</span>` : ''}</li>`).join('');
+    list.classList.remove('hide'); street.setAttribute('aria-expanded', 'true');
+    if (active >= 0) street.setAttribute('aria-activedescendant', 'ap-o' + active);
+  };
+  const pick = i => {
+    const x = items[i]; if (!x) return;
+    // история заказа знает и квартиру/подъезд; подсказка 2GIS — только улицу и дом
+    const keys = x.source === 'history' ? AP.filter(k => k !== 'city') : ['street', 'house'];
+    for (const k of keys) $(`[data-ap=${k}]`, box).value = x[k] || (k === 'kind' ? 'flat' : '');
+    close(); sync();
+    const next = !x.house ? '#ap-house' : x.source === 'history' ? '#ap-intercom' : $('#ap-entrance', box).offsetParent ? '#ap-entrance' : '#ap-intercom';
+    $(next, box)?.focus();
+  };
+  const ask = async () => {
+    const q = street.value.trim(), my = ++seq;
+    if (q.length < 3) { items = []; hint.textContent = ''; return close(); }
+    hint.textContent = 'Ищем адрес…';
+    try {
+      const r = await api('GET', `/address/suggest?q=${encodeURIComponent(q)}&city=${encodeURIComponent($('#ap-city', box).value)}`, undefined, { timeout: 4000, retry: false });
+      if (my !== seq) return;
+      items = r.items; active = -1; draw();
+      hint.textContent = r.warning || (r.provider === 'off' && !items.length ? 'Подсказки 2GIS не подключены — введите адрес вручную' : !items.length ? 'Ничего не нашли — проверьте написание или введите адрес вручную' : '');
+    } catch { if (my === seq) { items = []; close(); hint.textContent = 'Подсказки недоступны — введите адрес вручную'; } }
+  };
+  box.addEventListener('input', e => { if (!e.target.dataset.ap) return; sync(); if (e.target === street) { clearTimeout(timer); timer = setTimeout(ask, 300); } });
+  box.addEventListener('change', e => { if (e.target.dataset.ap === 'city' || e.target.dataset.ap === 'kind') sync(); });
+  street.addEventListener('keydown', e => {
+    if (list.classList.contains('hide')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; draw(); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(active); }
+    else if (e.key === 'Escape') { e.preventDefault(); clearTimeout(timer); seq++; close(); }
+  });
+  list.addEventListener('mousedown', e => e.preventDefault()); // не терять фокус поля до выбора
+  list.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) pick(+li.dataset.i); });
+  street.addEventListener('blur', () => { clearTimeout(timer); seq++; setTimeout(close, 150); });
+  form.addEventListener('addr:reset', () => { const p = hParts.value ? JSON.parse(hParts.value) : splitAddr(hAddr.value); for (const k of AP) { const el = $(`[data-ap=${k}]`, box); if (k === 'kind') el.value = p.kind || 'flat'; else if (k === 'city') { if (p.city) el.value = p.city; } else el.value = p[k] || ''; } sync(true); });
+  if (hAddr.value && !hParts.value) { sync(); hint.textContent = 'Адрес разложен по полям автоматически — проверьте'; }
+}
+/* Состав из склада: в форме хранится [{item_id, qty}] (скрытое поле), название и цену сервер берёт со склада */
+const linesVal = lines => JSON.stringify((Array.isArray(lines) ? lines : []).map(x => ({ item_id: x.item_id, qty: +x.qty })));
+const linesText = lines => (lines || []).map(x => `${x.name} × ${x.qty}${x.unit ? ' ' + x.unit : ''}`).join(', ');
+const itemsText = o => [linesText(o.lines), o.items].filter(Boolean).join('. ');
+function bindLines(form, saved = []) {
+  const hidden = $('[data-f=lines]', form), box = $('#lines-box', form), sumEl = $('#lines-sum', form), price = $('#f-price', form);
+  let stock = [], rows = JSON.parse(hidden.value || '[]'), autoPrice = null;
+  const named = Object.fromEntries((saved || []).map(x => [x.item_id, x]));
+  const item = id => stock.find(i => i.id === id);
+  const total = () => rows.reduce((a, r) => a + (item(r.item_id)?.price || named[r.item_id]?.price || 0) * (r.qty || 0), 0);
+  const draw = () => {
+    box.innerHTML = rows.map((r, i) => {
+      const it = item(r.item_id), gone = r.item_id && !it, short = it && r.qty > it.qty;
+      return `<div class="line" data-i="${i}"><select data-li="item" aria-label="Позиция склада ${i + 1}"><option value="">Выберите…</option>${gone ? `<option value="${esc(r.item_id)}" selected>${esc(named[r.item_id]?.name || 'Позиция')} — нет на складе</option>` : ''}${stock.map(s => `<option value="${s.id}" ${s.id === r.item_id ? 'selected' : ''}>${esc(s.name)} — осталось ${s.qty} ${esc(s.unit)}${s.price ? ` · ${money(s.price)}` : ''}</option>`).join('')}</select>
+        <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="шт">
+        <span class="line-sum">${it?.price && r.qty ? money(it.price * r.qty) : ''}</span><button type="button" class="btn sm ghost" data-li="del" aria-label="Убрать позицию">×</button>
+        ${short ? `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>` : ''}</div>`;
+    }).join('');
+    paintSum();
+  };
+  const paintSum = () => {
+    const t = total(), p = +price.value || 0;
+    sumEl.innerHTML = !rows.length ? '<span class="muted">Выберите цветы — сумма посчитается сама, а при сборке они спишутся со склада</span>'
+      : `По составу: <b>${money(t)}</b>${t && p !== t ? ` <button type="button" class="btn sm" id="use-total">Поставить в сумму заказа</button>` : ''}`;
+  };
+  const sync = () => {
+    hidden.value = linesVal(rows.filter(r => r.item_id && r.qty > 0));
+    const t = total();
+    // Сумма заказа следует за составом, пока менеджер не ввёл свою (например, с доставкой или скидкой)
+    if (t && (!price.value || +price.value === autoPrice)) { price.value = t; autoPrice = t; price.dispatchEvent(new Event('input', { bubbles: true })); }
+    hidden.dispatchEvent(new Event('input', { bubbles: true }));
+    paintSum();
+  };
+  box.addEventListener('change', e => {
+    const i = +e.target.closest('.line').dataset.i;
+    if (e.target.dataset.li === 'item') { rows[i].item_id = e.target.value; if (!rows[i].qty) rows[i].qty = 1; draw(); sync(); $(`.line[data-i="${i}"] [data-li=qty]`, box)?.focus(); }
+  });
+  box.addEventListener('input', e => {
+    if (e.target.dataset.li !== 'qty') return;
+    const i = +e.target.closest('.line').dataset.i; rows[i].qty = Math.max(0, Math.min(999, parseInt(e.target.value, 10) || 0));
+    const it = item(rows[i].item_id), line = e.target.closest('.line');
+    $('.line-sum', line).textContent = it?.price && rows[i].qty ? money(it.price * rows[i].qty) : '';
+    const warn = $('.line-warn', line); if (warn) warn.remove();
+    if (it && rows[i].qty > it.qty) line.insertAdjacentHTML('beforeend', `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>`);
+    sync();
+  });
+  box.addEventListener('click', e => { const d = e.target.closest('[data-li=del]'); if (!d) return; rows.splice(+d.closest('.line').dataset.i, 1); draw(); sync(); });
+  $('#line-add', form).onclick = () => { rows.push({ item_id: '', qty: 0 }); draw(); $$('[data-li=item]', box).at(-1)?.focus(); };
+  sumEl.addEventListener('click', e => { if (e.target.id === 'use-total') { price.value = total(); autoPrice = total(); price.dispatchEvent(new Event('input', { bubbles: true })); paintSum(); } });
+  price.addEventListener('input', paintSum);
+  form.addEventListener('lines:reset', () => { rows = JSON.parse(hidden.value || '[]'); draw(); });
+  api('GET', '/stock').then(r => { stock = r.items; autoPrice = +price.value && +price.value === total() ? +price.value : null; draw(); }).catch(() => { sumEl.textContent = 'Склад не загрузился — состав можно описать текстом'; });
+  draw();
+}
+function bindOrderForm(root, saved) {
   const form = $('#form', root);
   bindDays(root);
+  bindLines(form, saved);
+  bindAddr(form);
   const pressed = name => $(`[data-seg="${name}"] [aria-pressed="true"]`, form)?.dataset.val;
   const setSeg = (name, val) => {
     $$(`[data-seg="${name}"] button`, form).forEach(b => b.setAttribute('aria-pressed', b.dataset.val === val));
@@ -346,10 +533,17 @@ function collectOrder(root) {
   const form = $('#form', root); if (!form) return {}; // страницу уже сменили (отложенная проверка дублей)
   const v = collect(form);
   if ($('[data-seg="rcp"] [aria-pressed="true"]', root)?.dataset.val !== 'other') { v.recipient_name = ''; v.recipient_phone = ''; }
-  if (v.delivery === 'pickup') v.addr = '';
+  if (v.delivery === 'pickup') { v.addr = ''; v.addr_parts = '{}'; }
   if (v.paid === '') v.paid = '0';
   return v;
 }
+/* Строки формы → тело запроса API (состав со склада — массивом) */
+const orderBody = v => {
+  const b = { ...v };
+  if ('lines' in b) b.lines = JSON.parse(b.lines || '[]');
+  if ('addr_parts' in b) { if (b.addr_parts) b.addr_parts = JSON.parse(b.addr_parts); else delete b.addr_parts; }
+  return b;
+};
 function dupBanner(root, dups) {
   const box = $('#dup', root);
   if (!box) return;
@@ -413,6 +607,8 @@ pages.login = async () => {
 const COLS = ['new', 'assembling', 'ready', 'delivery', 'done'];
 function orderCard(o, withDay) {
   const flags = [];
+  if (o.question === 'open') flags.push(QUESTION_BADGE.open);
+  if (!o.overdue && o.due_date === S.today) flags.push(dueBadge(o));
   if (o.unsent) flags.push('<span class="badge b-alert">Флорист не знает об изменениях</span>');
   else if (o.unread) flags.push('<span class="badge b-warn pulse">Флорист не прочитал</span>');
   else if (o.changed && ['new', 'assembling', 'ready'].includes(o.status)) flags.push('<span class="badge b-warn">Изменён</span>');
@@ -421,14 +617,14 @@ function orderCard(o, withDay) {
   if (o.pay && o.pay !== 'Оплачено' && o.status !== 'cancelled') flags.push(payBadge(o));
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
   return `<a class="oc" href="#order/${o.id}"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
-    <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(o.items)}</div><div class="flags">${flags.join('')}</div></a>`;
+    <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
 }
 pages.board = async (_, my) => {
   const f = S.board;
-  view().innerHTML = `<div id="head"></div>
+  view().innerHTML = `<div id="head"></div><div id="rem"></div>
     <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
       <input class="search" type="search" id="q" placeholder="Поиск: заказчик, получатель, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
-      <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${S.cfg.channels.map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${chans().map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label></div>
     <div id="list">${skeleton(3)}</div>`;
   const load = async () => {
@@ -437,6 +633,8 @@ pages.board = async (_, my) => {
     const data = await api('GET', '/orders?' + qs);
     if (stale(my)) return;
     S.today = data.today; draw(data.orders);
+    setCount('board', data.orders.filter(o => o.question === 'open').length);
+    kaspiTick(() => load());
   };
   const draw = orders => {
     const by = s => orders.filter(o => o.status === s);
@@ -453,16 +651,29 @@ pages.board = async (_, my) => {
   $('#chg').onchange = e => { f.changed = e.target.checked; e.target.parentElement.classList.toggle('on', f.changed); load().catch(showErr); };
   const showErr = e => { $('#list').innerHTML = `<div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div>`; $('#retry').onclick = () => { $('#list').innerHTML = skeleton(3); load().catch(showErr); }; };
   S.pollFn = load; startPoll(load, 10000);
+  remindersBox($('#rem'), { compact: true }); // не ждём: доска важнее
   await load();
 };
+
+/* Заказы из Kaspi: пока открыта доска, раз в 2 минуты спрашиваем сервер, нет ли новых. Запрос в фоне — доска не ждёт.
+   Если площадка не подключена, до следующего входа больше не спрашиваем. */
+function kaspiTick(reload, force = false) {
+  if (S.kaspi === false || S.kaspiBusy || (!force && Date.now() - (S.kaspiAt || 0) < 120000)) return Promise.resolve(null);
+  S.kaspiBusy = true; S.kaspiAt = Date.now();
+  return api('POST', '/integrations/kaspi/sync', {}, { retry: false, timeout: 15000 }).then(r => {
+    if (!r.connected) S.kaspi = false;
+    if (r.created?.length) { toast(r.created.length === 1 ? `Новый заказ из Kaspi: №${r.created[0].number}` : `Новых заказов из Kaspi: ${r.created.length}`, 'good'); reload?.(); }
+    return r;
+  }).catch(() => null).finally(() => { S.kaspiBusy = false; });
+}
 
 /* ---------- новый заказ ---------- */
 pages.new = async () => {
   const pre = S.prefill || {}; S.prefill = null;
-  const st = { channel: pre.channel || 'Instagram', tags: {}, missing: [], parsed: false, formId: newId(), parseId: null };
+  const st = { channel: chans().includes(pre.channel) ? pre.channel : chans()[0], tags: {}, missing: [], parsed: false, formId: newId(), parseId: null };
   view().innerHTML = pageHead('Новый заказ', 'Вставьте переписку — карточка заполнится сама. Проверьте отмеченные поля и сохраните.') + `
     <div class="two new-order"><div class="card" id="left"><h2>Переписка с клиентом</h2>
-      <div class="fld"><span class="lbl" id="ch-l">Откуда заказ</span><div class="chips" id="chs" role="group" aria-labelledby="ch-l">${S.cfg.channels.map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${esc(c)}" aria-pressed="${st.channel === c}">${esc(c)}</button>`).join('')}</div></div>
+      <div class="fld"><span class="lbl" id="ch-l">Откуда заказ</span><div class="chips" id="chs" role="group" aria-labelledby="ch-l">${chans().map(c => `<button type="button" class="chip ${st.channel === c ? 'on' : ''}" data-ch="${esc(c)}" aria-pressed="${st.channel === c}">${esc(c)}</button>`).join('')}${S.user.role === 'director' ? '<a class="chip" href="#channels">Настроить список</a>' : ''}</div></div>
       <div class="fld"><label for="client">Имя в чате <span class="muted">(необязательно)</span></label><input id="client" type="text" placeholder="Например, Асель М." autocomplete="off"></div>
       <div class="fld"><label for="msg">Текст переписки</label><textarea id="msg" rows="7" maxlength="3000" placeholder="Вставьте сообщение клиента"></textarea></div>
       <div class="row wrap"><button class="btn pri" id="parse" type="button">Разобрать сообщение</button><button class="btn ghost" id="sample" type="button">Вставить пример</button></div>
@@ -473,7 +684,7 @@ pages.new = async () => {
   const of = bindOrderForm(root);
   const checkDup = watchDuplicates(root);
   const started = watchStart(root, form, 'new', st.formId);
-  if (pre.items || pre.name) started('repeat');
+  if (pre.items || pre.name || pre.lines?.length) started('repeat');
   const paint = () => {
     for (const f of FIELDS) {
       const w = $(`[data-fld="${f.k}"]`, form); if (!w) continue;
@@ -497,6 +708,7 @@ pages.new = async () => {
       for (const [k, v] of Object.entries(r.fields)) {
         if (k === 'delivery') { of.setSeg('delivery', v); continue; }
         const el = $(`[data-f="${k}"]`, form); if (el) { el.value = k === 'phone' ? fmtPhone(v) : v; w_clear(k); }
+        if (k === 'addr') { $('[data-f=addr_parts]', form).value = ''; form.dispatchEvent(new Event('addr:reset')); }
       }
       paint(); checkDup();
       if (window.innerWidth <= 900) $('#right').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -508,7 +720,7 @@ pages.new = async () => {
   $('#sample').onclick = () => { $('#client').value = 'Алия К.'; $('#msg').value = 'Здравствуйте! Хочу 15 красных роз на завтра к 18:00, привезти на ул. Абая 10, кв. 5. Упаковку лучше крафт. Открытку напишите: «С днём рождения, мама!»'; parse(); };
   const submit = async (send, confirm = false) => {
     const btn = $(send ? '#save-send' : '#save'); $('#save').disabled = $('#save-send').disabled = true; busy(btn, true, 'Сохраняем…');
-    const body = { ...collectOrder(root), channel: st.channel, send, form_id: st.formId };
+    const body = { ...orderBody(collectOrder(root)), channel: st.channel, send, form_id: st.formId };
     if (st.parseId) body.parse_id = st.parseId;
     if (body.price === '') delete body.price;
     if (confirm) body.confirm_duplicate = true;
@@ -532,13 +744,51 @@ pages.new = async () => {
 };
 
 /* ---------- карточка заказа (менеджер) ---------- */
+/* Готовые сообщения в WhatsApp: текст подставляется, менеджер только нажимает «Отправить» */
+function contactCard(o) {
+  const day = fmtDay(o.due_date).toLowerCase(), left = Math.max(0, o.price - o.paid), first = (o.name || '').split(' ')[0];
+  const forCustomer = [
+    ['Заказ принят', `Здравствуйте, ${first}! Заказ №${o.number} принят: ${itemsText(o)}. ${o.delivery === 'pickup' ? 'Самовывоз' : 'Доставка'} ${day} в ${o.due_time}.${o.pay !== 'Оплачено' && left ? ` К оплате: ${money(left)}.` : ''}`],
+    o.delivery === 'pickup' ? ['Букет готов', `Здравствуйте, ${first}! Ваш букет по заказу №${o.number} готов, можно забирать.`]
+      : ['Курьер выехал', `Здравствуйте, ${first}! Курьер выехал с вашим заказом №${o.number}, будет около ${o.due_time}.`],
+    ...(o.pay !== 'Оплачено' && left ? [['Напомнить об оплате', `Здравствуйте, ${first}! По заказу №${o.number} осталось оплатить ${money(left)}. Можно через Kaspi.`]] : []),
+  ];
+  const forRecipient = o.recipient_phone ? [['Предупредить о доставке', `Здравствуйте! Для вас букет, курьер привезёт ${day} около ${o.due_time}. Вам удобно принять?`]] : [];
+  const links = (phone, list) => list.map(([l, t]) => `<a class="btn sm" href="${esc(waLink(phone, t))}" target="_blank" rel="noopener">${esc(l)}</a>`).join('');
+  return `<div class="card" id="contact"><h2>Написать в WhatsApp</h2>
+    <div class="kv-h" style="margin-top:0">Заказчику · ${esc(o.name)}</div><div class="row wrap">${links(o.phone, forCustomer)}</div>
+    ${forRecipient.length ? `<div class="kv-h">Получателю · ${esc(o.recipient_name || fmtPhone(o.recipient_phone))}</div><div class="row wrap">${links(o.recipient_phone, forRecipient)}</div>` : ''}
+    <p class="muted small" style="margin-top:10px">Откроется WhatsApp с готовым текстом — проверьте и отправьте.</p></div>`;
+}
 function timeline(events) {
-  const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус' };
-  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
+  const ICON = { created: 'Создан', edit: 'Изменён', payment: 'Оплата', send: 'Флористу', ack: 'Прочитано', complete: 'Собран', status: 'Статус', question: 'Вопрос флориста', answer: 'Ответ менеджера' };
+  return `<ul class="tl">${[...events].reverse().map(e => `<li class="${e.kind}"><div><b>${esc(['question', 'answer'].includes(e.kind) ? ICON[e.kind] : e.text && e.kind !== 'edit' ? e.text : ICON[e.kind] || e.kind)}</b></div>${['question', 'answer'].includes(e.kind) ? `<div class="qa-text">${esc(e.text)}</div>` : ''}${['edit', 'payment'].includes(e.kind) && e.changes?.length ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul>`;
+}
+/* Главное о заказе одной строкой: когда, куда, что, сколько осталось получить. Плитка ведёт к своему разделу */
+function orderFocus(o) {
+  const left = Math.max(0, o.price - o.paid), p = o.addr_parts || {};
+  const where = o.delivery === 'pickup' ? 'Самовывоз из студии' : p.street ? [p.street, p.house].filter(Boolean).join(', ') : o.addr || 'Адрес не указан';
+  const pay = o.status === 'cancelled' ? '' : o.pay === 'Оплачено' ? 'Оплачено полностью' : `Осталось ${money(left)}`;
+  const tile = (jump, label, value, extra = '', cls = '') => `<button type="button" class="ftile ${cls}" data-jump="${jump}"><span class="ftile-l">${label}</span><span class="ftile-v">${value}</span>${extra}</button>`;
+  return `<div class="ofocus" id="ofocus">
+    ${tile('s-delivery', 'Когда', `${esc(fmtDay(o.due_date))}, ${o.due_time}`, dueBadge(o))}
+    ${tile('s-delivery', o.delivery === 'pickup' ? 'Получение' : 'Куда', esc(where), o.delivery !== 'pickup' && (p.apt || p.entrance) ? `<span class="ftile-s">${esc([p.entrance && 'подъезд ' + p.entrance, p.apt && (p.kind === 'office' ? 'офис ' : 'кв. ') + p.apt].filter(Boolean).join(', '))}</span>` : '', o.delivery !== 'pickup' && !o.addr ? 'is-bad' : '')}
+    ${tile('s-bouquet', 'Букет', esc(itemsText(o) || '—'), '', 'clamp')}
+    ${tile('payment', 'Оплата', esc(pay || '—'), payBadge(o), o.status !== 'cancelled' && o.pay !== 'Оплачено' ? 'is-due' : '')}
+  </div>`;
+}
+/* Адрес для курьера: главная строка крупно, подъезд/этаж/квартира/домофон — отдельными плашками */
+function addrView(o) {
+  if (!o.addr) return '';
+  const p = o.addr_parts || {}, slug = p.city === 'Астана' ? 'astana' : 'almaty';
+  const map = `<a class="btn sm" href="https://2gis.kz/${slug}/search/${encodeURIComponent(o.addr)}" target="_blank" rel="noopener">на карте 2GIS</a>`;
+  if (!p.street) return `${esc(o.addr)} ${map}`;
+  const facts = [['Подъезд', p.entrance], ['Этаж', p.floor], [p.kind === 'office' ? 'Офис' : 'Квартира', p.apt], ['Домофон', p.intercom]].filter(([, v]) => v);
+  return `<div class="addr-main">${esc([p.street, p.house].filter(Boolean).join(', '))}<span class="muted small"> · ${esc([p.city, p.kind === 'house' ? 'частный дом' : p.kind === 'office' ? 'офис' : ''].filter(Boolean).join(', '))}</span></div>${facts.length ? `<div class="addr-facts">${facts.map(([l, v]) => `<span><small>${l}</small><b>${esc(v)}</b></span>`).join('')}</div>` : ''}<div style="margin-top:8px">${map}</div>`;
 }
 pages.order = async (id, my) => {
   let d = null, editing = false;
-  const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing) draw(); };
+  const load = async () => { const nd = await api('GET', '/orders/' + id); if (stale(my)) return; d = nd; if (!editing && !$('#ans')?.value) draw(); };
   const call = async (path, body, okMsg, btn) => {
     busy(btn, true); S.busy = true;
     try { const r = await api('POST', `/orders/${id}${path}`, body || {}); if (okMsg) toast(okMsg, 'good'); await load(); return r; }
@@ -550,6 +800,10 @@ pages.order = async (id, my) => {
     if (o.unsent) alerts += `<div class="alert warn"><b>Флорист ещё не знает об изменениях</b>${diffHtml(d.unsent_changes.flatMap(e => e.changes))}<div style="margin-top:10px"><button class="btn pri sm" data-act="send">Отправить флористу</button></div></div>`;
     else if (o.unread) alerts += '<div class="alert info"><b>Флорист ещё не прочитал изменения</b>Когда прочитает, здесь и в журнале появится отметка.</div>';
     if (o.status === 'cancelled') alerts += '<div class="alert bad"><b>Заказ отменён</b>Его можно вернуть в работу.</div>';
+    if (o.question === 'open') alerts += `<div class="alert warn" id="qbox"><b>Флорист спрашивает</b>${qaThread(d.events.slice(-6))}
+      <div class="fld" style="margin:10px 0 8px"><label for="ans">Ваш ответ</label><textarea id="ans" rows="2" maxlength="300" placeholder="Например: да, замените на бордовые"></textarea></div>
+      <div class="chips" style="margin-bottom:10px">${['Да, можно', 'Нет, оставьте как в заказе', 'Сейчас позвоню'].map(t => `<button type="button" class="chip" data-quick="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+      <button class="btn pri" data-act="answer">Ответить флористу</button></div>`;
     const acts = [];
     if (o.status === 'new') acts.push(['send', 'Отправить флористу', 'pri']);
     if (o.unsent) acts.push(['send', 'Отправить изменения флористу', 'pri']);
@@ -558,26 +812,35 @@ pages.order = async (id, my) => {
     if (o.status === 'cancelled') acts.push(['restore', 'Вернуть в работу', 'pri']);
     if (!closed) acts.push(['edit', 'Изменить', ''], ['cancel', 'Отменить заказ', 'danger']);
     const kv = (k, v) => `<dt>${k}</dt><dd>${v || '<span class="muted">—</span>'}</dd>`;
-    const grp = (title, rows) => `<h3 class="kv-h">${title}</h3><dl class="kv">${rows}</dl>`;
+    const SN = { client: 1, recipient: 2, delivery: 3, bouquet: 4 };
+    const osect = (id, title, rows) => `<section class="card osect" id="s-${id}" aria-labelledby="h-${id}"><h2 id="h-${id}"><span class="sn" aria-hidden="true">${SN[id]}</span>${title}</h2><dl class="kv">${rows}</dl></section>`;
     const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${alerts}<div class="two"><div class="stack"><div class="card" id="details"><h2>Детали</h2>
-        ${grp('Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">история заказов</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)))}
-        ${grp('Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', esc(o.recipient_name)) + kv('Телефон', phoneLink(o.recipient_phone)) : kv('Кто', 'Сам заказчик'))}
-        ${grp(DELIVERY_RU[o.delivery] || 'Получение', kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time}`) + (o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', esc(o.addr))) + kv('Комментарий', esc(o.comment)))}
-        ${grp('Букет', kv('Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', esc(o.card)))}</div>
-        <div class="card" id="payment"><div class="row between wrap"><h2 style="margin:0">Оплата</h2>${payBadge(o)}</div>
+      ${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
+        <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">профиль и история</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
+        ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', `${esc(o.recipient_name)}${o.recipient_id ? ` · <a href="#recipient/${o.recipient_id}">профиль</a>` : ''}`) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
+        ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
+        ${osect('bouquet', 'Букет', (o.lines?.length ? kv('Со склада', `<ul class="lines-list">${o.lines.map(x => `<li><span>${esc(x.name)} × ${x.qty} ${esc(x.unit)}</span><span class="muted">${x.price ? money(x.price * x.qty) : ''}</span></li>`).join('')}</ul><div class="muted small">По ценам склада: ${money(o.lines_total)}${o.stock_done ? ' · списано со склада' : ' · спишется, когда букет соберут'}</div>`) : '') + kv(o.lines?.length ? 'Описание' : 'Состав', esc(o.items)) + kv('Упаковка', esc(o.pack)) + kv('Открытка', o.card ? `<span class="card-text">${esc(o.card)}</span>` : ''))}</div>
+        <div class="card osect" id="payment"><div class="row between wrap"><h2 style="margin:0"><span class="sn" aria-hidden="true">5</span>Оплата</h2>${payBadge(o)}</div>
           <dl class="kv" style="margin-top:12px">${kv('Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}</dl>
-          ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div></div>
+          ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div>
+        ${o.status !== 'cancelled' ? contactCard(o) : ''}</div>
         <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
     view().onclick = e => {
+      const q = e.target.closest('[data-quick]'); if (q) { $('#ans').value = q.dataset.quick; $('#ans').focus(); return; }
+      const j = e.target.closest('[data-jump]'); if (j) { const t = $('#' + j.dataset.jump); t?.scrollIntoView({ behavior: 'smooth', block: 'start' }); t?.classList.add('flash'); setTimeout(() => t?.classList.remove('flash'), 1200); return; }
       const b = e.target.closest('[data-act]'); if (!b) return;
       const a = b.dataset.act;
       if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
       else if (a === 'delivery' || a === 'done' || a === 'restore') call('/status', { status: a === 'restore' ? 'new' : a }, { delivery: 'Заказ передан в доставку', done: 'Заказ выполнен', restore: 'Заказ возвращён в работу' }[a], b);
       else if (a === 'edit') startEdit();
       else if (a === 'pay') payModal();
+      else if (a === 'answer') {
+        const text = $('#ans').value.trim();
+        if (!text) { $('#ans').focus(); return toast('Напишите ответ', 'bad'); }
+        $('#ans').value = ''; call('/answer', { text }, 'Ответ отправлен флористу', b).then(r => { if (!r && $('#ans')) $('#ans').value = text; });
+      }
       else if (a === 'cancel') modal({ title: 'Отменить заказ?', body: `<div class="fld"><label for="rs">Причина (необязательно)</label><input id="rs" type="text" maxlength="200" placeholder="Клиент передумал"></div>`,
         actions: [{ label: 'Не отменять' }, { label: 'Отменить заказ', cls: 'coral', onClick: async close => { await call('/status', { status: 'cancelled', reason: $('#rs').value.trim() }, 'Заказ отменён'); } }] });
     };
@@ -598,12 +861,12 @@ pages.order = async (id, my) => {
   const startEdit = () => {
     editing = true; const o = d.order, notifyable = ['assembling', 'ready'].includes(o.status) && o.sent_rev > 0;
     const vals = { ...o, phone: fmtPhone(o.phone), recipient_phone: fmtPhone(o.recipient_phone) };
-    $('#payment')?.classList.add('hide');
-    $('#details').innerHTML = `<h2>Изменить заказ</h2>${orderFormHtml(vals, { edit: true })}
+    $('#payment')?.classList.add('hide'); $('#ofocus')?.classList.add('hide');
+    $('#details').className = 'card'; $('#details').innerHTML = `<h2>Изменить заказ</h2>${orderFormHtml(vals, { edit: true })}
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
       <div id="stale"></div>
       <div class="form-actions"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
-    const of = bindOrderForm($('#details'));
+    const of = bindOrderForm($('#details'), o.lines);
     const formId = newId(); watchStart($('#details'), $('#form'), 'edit', formId);
     /* Отправляем только изменённые поля и версию, с которой начали (base_rev): чужие правки не затираются */
     let baseRev = o.rev, baseline = collectOrder($('#details'));
@@ -613,7 +876,7 @@ pages.order = async (id, my) => {
       if (changed.price === '') delete changed.price;
       if (!Object.keys(changed).length) { editing = false; toast('Изменений нет'); draw(); return; }
       const btn = $('#save'); busy(btn, true, 'Сохраняем…'); S.busy = true;
-      const body = { ...changed, base_rev: baseRev, form_id: formId }; if (notifyable) body.notify = $('#notify').checked;
+      const body = { ...orderBody(changed), base_rev: baseRev, form_id: formId }; if (notifyable) body.notify = $('#notify').checked;
       try {
         const r = await api('PATCH', '/orders/' + id, body);
         editing = false; toast(!r.changed ? 'Изменений нет' : r.notified ? 'Сохранено. Флорист уведомлён' : 'Сохранено', 'good'); await load(); draw();
@@ -621,12 +884,16 @@ pages.order = async (id, my) => {
         busy(btn, false);
         if (e.status === 409 && e.code === 'stale') {
           // Заказ изменил другой сотрудник: поля, которые вы не трогали, берём свежие; ваши спорные значения оставляем
-          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone), recipient_phone: fmtPhone(e.data.order.recipient_phone) };
+          const fresh = { ...e.data.order, phone: fmtPhone(e.data.order.phone), recipient_phone: fmtPhone(e.data.order.recipient_phone), lines: linesVal(e.data.order.lines),
+            addr_parts: Object.keys(e.data.order.addr_parts || {}).length ? apVal(e.data.order.addr_parts) : '' };
           $$('[data-f]', $('#form')).forEach(el => { const k = el.dataset.f; if (now[k] === baseline[k] && k in fresh) el.value = fresh[k] ?? ''; });
+          $('#form').dispatchEvent(new Event('lines:reset')); $('#form').dispatchEvent(new Event('addr:reset'));
           of.setSeg('delivery', $('[data-f=delivery]', $('#form')).value);
           of.setSeg('rcp', $('#f-recipient_name').value || $('#f-recipient_phone').value ? 'other' : 'self');
           d.order = e.data.order; baseRev = e.data.order.rev;
-          baseline = Object.fromEntries(Object.keys(now).map(k => [k, String(fresh[k] ?? '')]));
+          // адрес после обновления раскладывается по полям заново: нетронутый адрес сравниваем с тем, что стало в форме
+          const after = collectOrder($('#details'));
+          baseline = Object.fromEntries(Object.keys(now).map(k => [k, ['addr', 'addr_parts'].includes(k) && now[k] === baseline[k] ? after[k] : String(fresh[k] ?? '')]));
           $('#stale').innerHTML = `<div class="alert warn" role="alert" style="margin-top:10px"><b>Пока вы редактировали, заказ изменили</b>${diffHtml(e.data.theirs)}<div class="small" style="margin-top:4px">${esc([...new Set(e.data.theirs.map(c => c.actor))].join(', '))}. Проверьте выделенные поля: оставьте своё значение или исправьте и сохраните ещё раз.</div></div>`;
           fieldErrors($('#details'), e.fields);
         } else if (e.status === 422) { fieldErrors($('#details'), e.fields); toast('Проверьте выделенные поля', 'bad'); } else toast(errMsg(e), 'bad');
@@ -645,16 +912,17 @@ pages.assembly = async (_, my) => {
   const draw = () => {
     const todo = orders.filter(o => o.status === 'assembling'), done = orders.filter(o => o.status === 'ready');
     setCount('assembly', todo.length);
-    $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}` : 'Всё собрано');
+    const late = todo.filter(o => minsLeft(o) < 0).length;
+    $('#head').innerHTML = pageHead('К сборке', todo.length ? `Нужно собрать: ${todo.length}${late ? ` · опаздывают: ${late}` : ''}` : 'Всё собрано');
     $('#tabs').innerHTML = [['todo', `К сборке (${todo.length})`], ['done', `Собраны (${done.length})`]].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('');
     const list = tab === 'todo' ? todo : done;
     $('#list').innerHTML = list.length ? list.map(o => `<a class="fcard" href="#work/${o.id}"><div class="row between"><span class="t">${o.due_time}</span><span class="muted">${fmtDay(o.due_date)} · №${o.number}</span></div>
-      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(o.items)}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
-      <div class="flags" style="margin-top:8px">${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
+      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(itemsText(o))}</div><div class="muted">${esc(o.pack || 'Без упаковки')}${o.card ? ' · открытка' : ''}</div>
+      <div class="flags" style="margin-top:8px">${dueBadge(o, ['assembling'])}${o.question === 'answered' && o.status === 'assembling' ? '<span class="badge b-ready">Менеджер ответил</span>' : o.question === 'open' ? '<span class="badge b-warn">Ждёт ответа менеджера</span>' : ''}${o.delivery === 'pickup' ? '<span class="badge b-pickup">Самовывоз</span>' : ''}${o.unread ? '<span class="badge b-alert pulse">Заказ изменили: прочитайте</span>' : o.status === 'ready' ? '<span class="badge b-ready">Собран</span>' : o.changed ? '<span class="badge b-warn">Были изменения</span>' : ''}</div></a>`).join('')
       : `<div class="card empty"><b>${tab === 'todo' ? 'Пока нечего собирать' : 'Собранных заказов нет'}</b>${tab === 'todo' ? 'Новые заказы появятся здесь, когда менеджер отправит их на сборку.' : ''}</div>`;
   };
   $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { tab = b.dataset.t; draw(); } };
-  const load = async () => { const r = await api('GET', '/orders?date=all'); if (stale(my)) return; S.today = r.today; orders = r.orders; draw(); };
+  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my)) return; S.today = r.today; orders = r.orders; draw(); };
   S.pollFn = load; startPoll(load, 8000); await load();
 };
 const CHECKS = ['Состав и количество совпадают с заказом', 'Упаковка выбрана как в заказе', 'Открытка вложена, текст проверен', 'Цветы свежие, без повреждений'];
@@ -669,6 +937,7 @@ pages.work = async (id, my) => {
     if (stale(my)) return;
     const key = `${nd.order.sent_rev}:${nd.order.status}`;
     if (lastKey && key !== lastKey) { ticks = [false, false, false, false]; if (nd.order.status === 'assembling') toast('Заказ изменили. Прочитайте обновление.', 'bad', 6000); }
+    if (d && d.order.question === 'open' && nd.order.question === 'answered') toast('Менеджер ответил на вопрос', 'good', 6000);
     lastKey = key;
     const j = JSON.stringify(nd); if (j === lastJson) return; lastJson = j; d = nd; draw();
   };
@@ -680,16 +949,29 @@ pages.work = async (id, my) => {
       <div class="row between" style="align-items:flex-end"><div><div class="big-time">${o.due_time}</div><div class="muted">${fmtDay(o.due_date)} · заказ №${o.number}</div></div>${statusBadge(o.status)}</div>
       <div class="flags" style="margin-top:10px"><span class="badge ${o.delivery === 'pickup' ? 'b-pickup' : 'b-delivery'}">${o.delivery === 'pickup' ? 'Самовывоз: заберут в студии' : 'Доставка курьером'}</span></div>
       ${unread ? `<div class="alert warn" style="margin-top:14px"><b>Заказ изменили. Прочитайте, что поменялось:</b>${diffHtml(d.unread_changes.flatMap(e => e.changes))}<button class="btn pri big" id="ack" style="margin-top:12px">Прочитал(а)</button></div>` : ''}
-      <div class="card" style="margin:14px 0">${kv('Состав', o.items, true)}${kv('Кому букет', o.recipient_name || o.name)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
-        ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}</div>
+      ${o.question !== 'none' ? `<div class="card qa-card" style="margin-top:14px"><h2>Вопрос менеджеру</h2>${qaThread(d.events)}${o.question === 'open' ? '<p class="muted small" style="margin-top:8px">Менеджер увидит вопрос на доске заказов. Ответ появится здесь.</p>' : ''}</div>` : ''}
+      <div class="card" style="margin:14px 0">${o.lines?.length ? `<div style="margin-bottom:14px"><div class="muted small">Цветы и материалы</div><ul class="lines-list big">${o.lines.map(x => `<li><span>${esc(x.name)}</span><b>${x.qty} ${esc(x.unit)}</b></li>`).join('')}</ul></div>` : ''}${kv(o.lines?.length ? 'Описание' : 'Состав', o.items, !o.lines?.length)}${kv('Кому букет', o.recipient_name || o.name)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
+        ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}
+        ${!ready ? '<button class="btn" id="ask" style="margin-top:6px">Вопрос менеджеру</button>' : ''}</div>
       ${ready ? `<div class="alert good"><b>Букет собран</b>Менеджер передаст его в доставку.</div><a class="btn big" href="#assembly">К списку</a>`
         : `<h2 style="margin:18px 0 10px">Проверка перед отправкой</h2>${CHECKS.map((c, i) => `<label class="chk ${ticks[i] ? 'on' : ''} ${unread ? 'off' : ''}"><input type="checkbox" data-i="${i}" ${ticks[i] ? 'checked' : ''} ${unread ? 'disabled' : ''}><span>${c}</span></label>`).join('')}
-        <button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''} style="margin-top:8px">Букет собран</button>
-        ${unread ? '<p class="small muted" style="margin-top:8px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? '<p class="small muted" style="margin-top:8px;text-align:center">Отметьте все пункты проверки</p>' : ''}`}</div>`;
+        <div class="sticky-cta"><button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''}>Букет собран</button>
+        ${unread ? '<p class="small muted" style="margin-top:6px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? `<p class="small muted" style="margin-top:6px;text-align:center">Отмечено ${ticks.filter(Boolean).length} из 4</p>` : ''}</div>`}</div>`;
     $$('[data-i]').forEach(c => c.onchange = () => { ticks[+c.dataset.i] = c.checked; draw(); });
     $('#ack')?.addEventListener('click', async e => {
       busy(e.currentTarget, true, 'Подтверждаем…'); S.busy = true;
       try { await api('POST', `/orders/${id}/ack`, { rev: o.sent_rev }); lastJson = ''; await load(); } catch (x) { toast(errMsg(x), 'bad'); lastJson = ''; load().catch(() => {}); } finally { S.busy = false; }
+    });
+    $('#ask')?.addEventListener('click', () => {
+      const PRESETS = ['Нет нужных цветов — чем заменить?', 'Уточните текст открытки', 'Уточните упаковку', 'Не успеваю ко времени'];
+      modal({ title: `Вопрос по заказу №${o.number}`, body: `<div class="chips" style="margin-bottom:10px">${PRESETS.map(t => `<button type="button" class="chip" data-pre="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+        <div class="fld"><label for="qtext">Вопрос</label><textarea id="qtext" rows="3" maxlength="300" placeholder="Что нужно уточнить?"></textarea></div><div class="errtxt" id="merr" role="alert"></div>`,
+        onOpen: root => { root.addEventListener('click', e => { const p = e.target.closest('[data-pre]'); if (p) { $('#qtext').value = p.dataset.pre; $('#qtext').focus(); } }); },
+        actions: [{ label: 'Отмена' }, { label: 'Отправить менеджеру', cls: 'pri', stay: true, onClick: async close => {
+          const text = $('#qtext').value.trim();
+          if (!text) { $('#merr').textContent = 'Напишите вопрос'; return false; }
+          try { await api('POST', `/orders/${id}/question`, { text }); close(); toast('Вопрос отправлен менеджеру', 'good'); lastJson = ''; await load(); }
+          catch (x) { $('#merr').textContent = errMsg(x); return false; } } }] });
     });
     $('#done')?.addEventListener('click', async e => {
       busy(e.currentTarget, true, 'Отправляем…'); S.busy = true;
@@ -702,26 +984,114 @@ pages.work = async (id, my) => {
 
 /* ---------- клиенты ---------- */
 pages.clients = async (_, my) => {
-  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
+  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div id="rem" style="margin-bottom:14px"></div><div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
   const load = async () => {
     const q = $('#q').value.trim(); const r = await api('GET', '/clients' + (q ? '?q=' + encodeURIComponent(q) : '')); if (stale(my)) return;
     $('#list').innerHTML = r.clients.length ? `<div class="card" style="padding:4px 18px">${r.clients.map(c => `<a class="list-row" href="#client/${c.id}" style="color:inherit"><div class="grow"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))}${c.last_order ? ` · последний заказ ${fmtDay(c.last_order)}` : ''}</div></div><div style="text-align:right"><b>${c.orders_count} зак.</b><div class="muted small">${money(c.total)}</div></div></a>`).join('')}</div>`
       : `<div class="card empty"><b>${q ? 'Никого не нашли' : 'Клиентов пока нет'}</b>Клиенты появляются автоматически при создании заказа.</div>`;
   };
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(e => toast(errMsg(e), 'bad')), 300); };
+  remindersBox($('#rem'));
   await load();
 };
+/* Повтор заказа: всё, кроме даты, времени и оплаты; можно подменить получателя или дату */
+const prefillOf = (o, extra = {}) => ({ name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery,
+  addr: o.addr, addr_parts: o.addr_parts, items: o.items, lines: o.lines, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel, ...extra });
+const daysText = n => (n === 0 ? 'сегодня' : n === 1 ? 'завтра' : `через ${n} ${plural(n, 'день', 'дня', 'дней')}`);
+const dateTitle = x => `${x.title}${x.recipient_name && !x.title.toLowerCase().includes(x.recipient_name.toLowerCase()) ? ` · ${x.recipient_name}` : ''}${x.age ? ` · ${x.age} ${plural(x.age, 'год', 'года', 'лет')}` : ''}`;
+/* «Скоро праздники»: даты заказчиков на 2 недели вперёд. Пора связаться — подсвечено; «Связались» убирает до следующего года */
+async function remindersBox(box, { compact = false } = {}) {
+  let r; try { r = await api('GET', '/reminders', undefined, { retry: false }); } catch { box.innerHTML = ''; return; }
+  if (!box.isConnected) return;
+  const items = r.items, due = items.filter(x => x.due), shown = compact ? due : items;
+  if (!items.length) { box.innerHTML = compact ? '' : '<div class="card empty"><b>В ближайшие две недели праздников нет</b>Добавляйте дни рождения и годовщины в профиль клиента — здесь появится напоминание.</div>'; return; }
+  const row = x => `<div class="rem ${x.due ? 'due' : ''}" data-rid="${x.id}"><div class="grow"><b>${esc(daysText(x.days_left))} · ${esc(dateTitle(x))}</b>
+      <div class="muted small">Заказчик: <a href="#client/${x.client_id}">${esc(x.client_name)}</a> · ${phoneLink(x.client_phone)} · ${esc(fmtDay(x.next))}</div></div>
+    <div class="row wrap"><button class="btn sm pri" data-rnew="${x.id}">Новый заказ</button><a class="btn sm" href="${esc(waLink(x.client_phone, `Здравствуйте, ${x.client_name.split(' ')[0]}! ${fmtDay(x.next)} — ${x.title.toLowerCase()}${x.recipient_name ? ` (${x.recipient_name})` : ''}. Подготовить букет${x.last_order_id ? ', как в прошлый раз' : ''}? Доставим к нужному времени.`))}" target="_blank" rel="noopener">WhatsApp</a><button class="btn sm ghost" data-rdone="${x.id}">Связались</button></div></div>`;
+  box.innerHTML = shown.length || compact === false ? `<div class="card rems"><div class="row between wrap"><h2 style="margin:0">Скоро праздники</h2>${compact && items.length > shown.length ? `<a class="small" href="#clients">ещё ${items.length - shown.length} в ближайшие ${r.days} дней</a>` : ''}</div>${shown.map(row).join('')}</div>`
+    : `<p class="small muted rem-more">Скоро праздники: ${items.length} в ближайшие ${r.days} дней — <a href="#clients">посмотреть</a></p>`;
+  box.onclick = async e => {
+    const n = e.target.closest('[data-rnew]'), d = e.target.closest('[data-rdone]');
+    if (n) {
+      const x = items.find(i => i.id === n.dataset.rnew); busy(n, true);
+      try {
+        const o = x.last_order_id ? (await api('GET', '/orders/' + x.last_order_id)).order : null;
+        S.prefill = o ? prefillOf(o, { price: '' }) : { name: x.client_name, phone: fmtPhone(x.client_phone), recipient_name: x.recipient_name, recipient_phone: fmtPhone(x.recipient_phone) };
+        S.prefill.due_date = x.next; go('new');
+      } catch (err) { busy(n, false); toast(errMsg(err), 'bad'); }
+    }
+    if (d) { busy(d, true); try { await api('POST', `/reminders/${d.dataset.rdone}/done`, {}); toast('Отмечено: до следующего года не напомним', 'good'); remindersBox(box, { compact }); } catch (err) { busy(d, false); toast(errMsg(err), 'bad'); } }
+  };
+}
+/* Важные даты в профиле: список и добавление (день и месяц обязательны, год — чтобы показать «исполняется N лет») */
+function datesCard(dates, recipients, { clientId, recipientId = null }) {
+  return `<div class="card" id="dates"><h2>Важные даты</h2>${dates.length ? dates.map(x => `<div class="list-row"><div class="grow"><b>${esc(x.title)}</b>${x.recipient_name && !recipientId ? ` <span class="muted">· ${esc(x.recipient_name)}</span>` : ''}<div class="muted small">${String(x.day).padStart(2, '0')}.${String(x.month).padStart(2, '0')}${x.year ? '.' + x.year : ''} · ${esc(daysText(x.days_left))}${x.due ? ' · <b class="warn-t">пора связаться</b>' : ''}</div></div><button class="btn sm ghost" data-ddel="${x.id}" aria-label="Удалить дату: ${esc(x.title)}">×</button></div>`).join('') : '<p class="muted small">Дней рождения и годовщин пока нет. За 3 дня до даты напоминание появится на доске заказов.</p>'}
+    <form id="datef" class="date-form" novalidate><div class="fld" data-fld="title"><label for="dt-title">Что за дата</label><input id="dt-title" type="text" maxlength="80" placeholder="День рождения мамы" list="date-titles"></div>
+      <div class="fld" data-fld="date"><label for="dt-date">Дата</label><input id="dt-date" type="date"><div class="hint">Год можно не знать — поставьте любой</div></div>
+      ${!recipientId && recipients.length ? `<div class="fld"><label for="dt-rec">Для кого</label><select id="dt-rec"><option value="">Сам заказчик</option>${recipients.map(r => `<option value="${r.id}">${esc(r.name || fmtPhone(r.phone))}</option>`).join('')}</select></div>` : ''}
+      <label class="chk-inline"><input type="checkbox" id="dt-noyear"> Год неизвестен</label>
+      <button class="btn" type="submit">+ Добавить дату</button></form>
+    <datalist id="date-titles">${['День рождения', 'День рождения мамы', 'Годовщина свадьбы', 'День рождения жены', 'День рождения мужа', '8 Марта'].map(t => `<option value="${t}">`).join('')}</datalist></div>`;
+}
+function bindDates(root, clientId, recipientId, reload) {
+  const f = $('#datef', root); if (!f) return;
+  f.onsubmit = async e => {
+    e.preventDefault(); fieldErrors(f, {});
+    const v = $('#dt-date', f).value, btn = $('button[type=submit]', f);
+    const body = { title: $('#dt-title', f).value.trim(), date: v && $('#dt-noyear', f).checked ? v.slice(5) : v, recipient_id: recipientId || $('#dt-rec', f)?.value || null };
+    busy(btn, true);
+    try { await api('POST', `/clients/${clientId}/dates`, body); toast('Дата добавлена', 'good'); await reload(); }
+    catch (x) { busy(btn, false); if (x.fields && Object.keys(x.fields).length) fieldErrors(f, x.fields); else toast(errMsg(x), 'bad'); }
+  };
+  $('#dates', root).addEventListener('click', async e => { // карточка пересоздаётся при каждой перерисовке — обработчик не копится
+    const b = e.target.closest('[data-ddel]'); if (!b) return;
+    busy(b, true); try { await api('DELETE', `/clients/${clientId}/dates/${b.dataset.ddel}`); toast('Дата удалена'); await reload(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
+  });
+}
+const orderRows = orders => orders.length ? orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(itemsText(o))}${o.recipient_name ? ' · для ' + esc(o.recipient_name) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>';
 pages.client = async (id, my) => {
-  const r = await api('GET', '/clients/' + id); if (stale(my)) return;
-  const c = r.client;
-  const repeat = o => { S.prefill = { name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery, addr: o.addr, items: o.items, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel }; go('new'); };
-  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), esc(fmtPhone(c.phone)), `<button class="btn pri" id="again">Новый заказ</button>`)}
-    <div class="two"><div class="card"><h2>История заказов (${r.orders.length})</h2>${r.orders.length ? r.orders.map(o => `<div class="list-row"><a href="#order/${o.id}" class="grow" style="color:inherit"><b>№${o.number} · ${fmtDay(o.due_date)}</b> ${statusBadge(o.status)}<div class="muted small">${esc(o.items)}${o.pack ? ' · ' + esc(o.pack) : ''} · ${money(o.price)}</div></a><button class="btn sm" data-rep="${o.id}">Повторить</button></div>`).join('') : '<p class="muted">Заказов нет</p>'}</div>
-      <div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" maxlength="500" placeholder="Любит пионы, не любит гипсофилу…">${esc(c.note)}</textarea></div>
-        <div class="fld"><label for="bd">День рождения</label><input id="bd" type="date" value="${esc(c.birthday || '')}"></div><button class="btn pri" id="saveC">Сохранить</button></div></div>`;
-  view().onclick = e => { const b = e.target.closest('[data-rep]'); if (b) repeat(r.orders.find(o => o.id === b.dataset.rep)); };
-  $('#again').onclick = () => { const o = r.orders[0]; S.prefill = o ? { name: o.name, phone: fmtPhone(o.phone), delivery: o.delivery, addr: o.addr, channel: o.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
-  $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value, birthday: $('#bd').value || null }); toast('Сохранено', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
+  const load = async () => {
+    const r = await api('GET', `/clients/${id}/profile`); if (stale(my)) return;
+    const c = r.client, st = r.stats, first = c.name.split(' ')[0];
+    view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#clients">← Клиенты</a></p>${pageHead(esc(c.name), `${phoneLink(c.phone)}${st.first_order ? ` · клиент с ${esc(fmtDate(st.first_order))}` : ''}`, `<button class="btn pri" id="again">Новый заказ</button><a class="btn" href="${esc(waLink(c.phone, `Здравствуйте, ${first}!`))}" target="_blank" rel="noopener">WhatsApp</a>`)}
+      <div class="kpis">${kpi('Заказов', st.orders_count, st.cancelled ? `ещё отменено: ${st.cancelled}` : st.last_order ? `последний ${fmtDay(st.last_order).toLowerCase()}` : '')}${kpi('Сумма заказов', money(st.total), st.top_channel ? `чаще через ${esc(st.top_channel)}` : '')}${kpi('Средний чек', money(st.avg_check), st.every_days ? `заказывает примерно раз в ${st.every_days} ${plural(st.every_days, 'день', 'дня', 'дней')}` : '')}${kpi('Не оплачено', money(st.unpaid), st.unpaid ? 'по всем заказам' : 'долгов нет', st.unpaid ? 'bad' : 'good')}</div>
+      <div class="two"><div class="stack">
+        <div class="card" id="recs"><h2>Кому дарит</h2>${r.recipients.length ? r.recipients.map(x => `<div class="list-row"><a class="grow" href="#recipient/${x.id}" style="color:inherit"><b>${esc(x.name || 'Без имени')}</b><div class="muted small">${esc(fmtPhone(x.phone) || 'без телефона')} · ${x.orders_count} ${plural(x.orders_count, 'заказ', 'заказа', 'заказов')}${x.last_order ? ` · последний ${esc(fmtDay(x.last_order).toLowerCase())}` : ''}${x.note ? ` · ${esc(x.note.slice(0, 60))}` : ''}</div></a><button class="btn sm" data-forrec="${x.id}" aria-label="Новый заказ для ${esc(x.name || fmtPhone(x.phone))}">Новый заказ</button></div>`).join('') : '<p class="muted small">Заказывает для себя. Получатели появятся сами, когда в заказе указан другой человек.</p>'}</div>
+        ${datesCard(r.dates, r.recipients, { clientId: c.id })}
+        <div class="card"><h2>Адреса доставки</h2>${r.addresses.length ? r.addresses.map((a, i) => `<div class="list-row"><div class="grow"><b>${esc(a.addr)}</b><div class="muted small">${a.recipient_name ? esc(a.recipient_name) + ' · ' : ''}${a.cnt} ${plural(a.cnt, 'раз', 'раза', 'раз')} · последний ${esc(fmtDay(a.last).toLowerCase())}</div></div><button class="btn sm" data-addr="${i}">Заказ сюда</button></div>`).join('') : '<p class="muted small">Доставок ещё не было.</p>'}</div>
+        <div class="card"><h2>История заказов (${r.orders.length})</h2>${orderRows(r.orders)}</div></div>
+      <div class="stack"><div class="card"><h2>О клиенте</h2><div class="fld"><label for="note">Заметка</label><textarea id="note" rows="4" maxlength="500" placeholder="Любит пионы, не любит гипсофилу. Звонить после 12:00">${esc(c.note)}</textarea><div class="hint">Видят менеджеры и директор, флорист — нет</div></div><button class="btn pri" id="saveC">Сохранить заметку</button></div>
+        <div class="card"><h2>Чаще всего берёт</h2>${r.favorites.length ? `<ul class="lines-list">${r.favorites.map(x => `<li><span>${esc(x.name)}</span><span class="muted">${x.orders} ${plural(x.orders, 'заказ', 'заказа', 'заказов')} · ${x.qty} шт</span></li>`).join('')}</ul>` : '<p class="muted small">Появится, когда в заказах будут цветы со склада.</p>'}</div></div></div>`;
+    const last = r.orders.find(o => o.status !== 'cancelled') || r.orders[0];
+    view().onclick = e => {
+      const rp = e.target.closest('[data-rep]'); if (rp) { S.prefill = prefillOf(r.orders.find(o => o.id === rp.dataset.rep)); go('new'); return; }
+      const fr = e.target.closest('[data-forrec]');
+      if (fr) { const x = r.recipients.find(i => i.id === fr.dataset.forrec), lo = r.orders.find(o => o.recipient_id === x.id); S.prefill = lo ? prefillOf(lo, { price: '' }) : { name: c.name, phone: fmtPhone(c.phone), recipient_name: x.name, recipient_phone: fmtPhone(x.phone) }; go('new'); return; }
+      const ad = e.target.closest('[data-addr]');
+      if (ad) { const a = r.addresses[+ad.dataset.addr]; S.prefill = { name: c.name, phone: fmtPhone(c.phone), delivery: 'delivery', addr: a.addr, addr_parts: a.addr_parts, channel: last?.channel }; go('new'); }
+    };
+    $('#again').onclick = () => { S.prefill = last ? { name: last.name, phone: fmtPhone(last.phone), delivery: last.delivery, addr: last.addr, addr_parts: last.addr_parts, channel: last.channel } : { name: c.name, phone: fmtPhone(c.phone) }; go('new'); };
+    $('#saveC').onclick = async e => { busy(e.currentTarget, true); try { await api('PATCH', '/clients/' + id, { note: $('#note').value }); toast('Заметка сохранена', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(e.currentTarget, false); } };
+    bindDates(view(), c.id, null, load);
+  };
+  await load();
+};
+pages.recipient = async (id, my) => {
+  const load = async () => {
+    const r = await api('GET', '/recipients/' + id); if (stale(my)) return;
+    const x = r.recipient;
+    view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#client/${x.client_id}">← ${esc(x.client_name)}</a></p>${pageHead(esc(x.name || fmtPhone(x.phone)), `${x.phone ? phoneLink(x.phone) + ' · ' : ''}получатель букетов от <a href="#client/${x.client_id}">${esc(x.client_name)}</a>`, '<button class="btn pri" id="again">Новый заказ для получателя</button>')}
+      <div class="kpis small3">${kpi('Букетов', x.orders_count)}${kpi('На сумму', money(x.total))}${kpi('Последний', x.last_order ? esc(fmtDay(x.last_order)) : '—')}</div>
+      <div class="two"><div class="stack"><div class="card"><h2>Заказы</h2>${orderRows(r.orders)}</div></div>
+        <div class="stack"><div class="card"><h2>О получателе</h2><div class="fld"><label for="rname">Имя</label><input id="rname" type="text" maxlength="120" value="${esc(x.name)}"></div>
+          <div class="fld" data-fld="note"><label for="rnote">Заметка</label><textarea id="rnote" rows="3" maxlength="500" placeholder="Любит белые цветы, аллергия на лилии, домофон не работает">${esc(x.note)}</textarea></div><button class="btn pri" id="saveR">Сохранить</button></div>
+          ${datesCard(r.dates, [], { clientId: x.client_id, recipientId: x.id })}</div></div>`;
+    view().onclick = e => { const rp = e.target.closest('[data-rep]'); if (rp) { S.prefill = prefillOf(r.orders.find(o => o.id === rp.dataset.rep)); go('new'); } };
+    $('#again').onclick = () => { const o = r.orders.find(i => i.status !== 'cancelled'); S.prefill = o ? prefillOf(o, { price: '' }) : { name: x.client_name, phone: fmtPhone(x.client_phone), recipient_name: x.name, recipient_phone: fmtPhone(x.phone) }; go('new'); };
+    $('#saveR').onclick = async e => { const b = e.currentTarget; busy(b, true); try { await api('PATCH', '/recipients/' + id, { name: $('#rname').value, note: $('#rnote').value }); toast('Сохранено', 'good'); } catch (err) { if (err.fields) fieldErrors(view(), err.fields); toast(errMsg(err), 'bad'); } finally { busy(b, false); } };
+    bindDates(view(), x.client_id, x.id, load);
+  };
+  await load();
 };
 
 /* ---------- склад ---------- */
@@ -731,8 +1101,8 @@ pages.stock = async (_, my) => {
   view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', isM ? '<button class="btn pri" id="addItem">+ Позиция</button>' : '') + `<div id="list">${skeleton(4)}</div><details style="margin-top:16px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>`;
   const draw = () => {
     const low = items.filter(i => i.low).length;
-    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}<div class="card" style="padding:4px 18px">${items.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div><div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}</div></div>
-      <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>`
+    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}<div class="card" style="padding:4px 18px">${items.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div><div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}` : ''}</div></div>
+      <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>`
       : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
   };
   const load = async () => { const r = await api('GET', '/stock'); if (stale(my)) return; items = r.items; draw(); };
@@ -745,9 +1115,11 @@ pages.stock = async (_, my) => {
       if (!(qty > 0)) { $('#merr').textContent = 'Введите количество больше нуля'; return false; }
       try { await api('POST', `/stock/${item.id}/${kind === 'off' ? 'writeoff' : 'receive'}`, { qty, reason: $('#why').value.trim() || (kind === 'off' ? 'Другое' : 'Поставка'), ...(kind === 'off' ? {} : { cost: $('#cost').value.trim() || null }) }); close(); toast(kind === 'off' ? 'Списано' : 'Принято', 'good'); await load(); if ($('#movesBox').open) loadMoves(); }
       catch (e) { $('#merr').textContent = errMsg(e); return false; } } }] });
-  $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); };
-  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="errtxt" id="merr" role="alert"></div>`,
-    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт' }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || errMsg(e); return false; } } }] }));
+  const priceModal = item => modal({ title: `Цена: ${item.name}`, body: `<div class="fld"><label for="pr">Цена продажи за ${esc(item.unit)}, ₸</label><input id="pr" type="number" min="0" step="100" inputmode="numeric" value="${item.price || ''}" placeholder="0"><div class="hint">Из этой цены считается сумма букета, когда цветок выбран в заказе. Цены в уже сохранённых заказах не меняются.</div></div><div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'pri', stay: true, onClick: async close => { try { await api('PATCH', `/stock/${item.id}`, { price: $('#pr').value.trim() || 0 }); close(); toast('Цена сохранена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.price || errMsg(e); return false; } } }] });
+  $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'), pr = e.target.closest('[data-price]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); if (pr) priceModal(items.find(i => i.id === pr.dataset.price)); };
+  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="fld"><label for="np">Цена продажи, ₸</label><input id="np" type="number" min="0" step="100" inputmode="numeric" placeholder="0"></div></div><div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт', price: $('#np').value.trim() || 0 }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || e.fields?.price || errMsg(e); return false; } } }] }));
   const loadMoves = async () => { const r = await api('GET', '/stock/moves'); $('#moves').innerHTML = r.moves.length ? `<div class="card" style="padding:4px 18px">${r.moves.map(m => `<div class="list-row"><div><b>${esc(m.item)}</b> <span class="${m.delta < 0 ? 'badge b-alert' : 'badge b-ready'}">${m.delta > 0 ? '+' : ''}${m.delta} ${esc(m.unit)}</span><div class="muted small">${esc(m.reason)} · ${esc(m.actor_name)}</div></div><span class="muted small">${fmtWhen(m.at)}</span></div>`).join('')}</div>` : '<p class="muted">Движений пока нет</p>'; };
   $('#movesBox').ontoggle = e => { if (e.target.open) loadMoves().catch(x => toast(errMsg(x), 'bad')); };
   S.pollFn = load; startPoll(load, 15000); await load();
@@ -756,24 +1128,139 @@ pages.stock = async (_, my) => {
 /* ---------- журнал, команда, «ещё» ---------- */
 pages.log = async (_, my) => {
   const r = await api('GET', '/events'); if (stale(my)) return;
-  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+  view().innerHTML = pageHead('Журнал', 'Что происходило с заказами') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+};
+/* Права ролей фиксированы и проверяются на сервере; здесь — понятная таблица, кто что может */
+const RIGHTS = [
+  ['Создавать и менять заказы, отправлять флористу', 1, 1, 0],
+  ['Видеть телефоны, адреса и суммы заказов', 1, 1, 0],
+  ['Собирать букеты: очередь «К сборке», «Букет собран», вопрос менеджеру', 'опция', 'опция', 1],
+  ['Склад: смотреть остатки и списывать', 1, 1, 1],
+  ['Склад: приход, новые позиции, цены', 1, 1, 0],
+  ['Клиенты и журнал заказов', 1, 1, 0],
+  ['Команда: добавлять, отключать, менять роли', 1, 1, 0],
+  ['Назначать и менять директора', 0, 1, 0],
+  ['Финансы, зарплата, налоги, отчёты', 0, 1, 0],
+  ['Список каналов заказа', 0, 1, 0],
+];
+pages.roles = async () => {
+  const cell = v => v === 1 ? '<span class="yes" aria-label="да">✓</span>' : v === 0 ? '<span class="no" aria-label="нет">—</span>' : `<span class="opt">${v}</span>`;
+  view().innerHTML = pageHead('Роли и права', 'Что может каждая роль. Права проверяются на сервере — скрыть кнопку недостаточно.', '<a class="btn" href="#team">Команда</a>') + `
+    <div class="card"><div class="tbl-wrap"><table class="tbl rights"><thead><tr><th>Действие</th><th>Менеджер</th><th>Директор</th><th>Флорист</th></tr></thead>
+      <tbody>${RIGHTS.map(([l, m, d, f]) => `<tr><td>${l}</td><td>${cell(m)}</td><td>${cell(d)}</td><td>${cell(f)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted small" style="margin-top:12px"><b>Опция «ещё и флорист».</b> В маленькой студии менеджер или владелец часто сам собирает букеты. Отметьте это в «Команде» — у сотрудника появится раздел «К сборке», а всё, что он видел как менеджер, останется. Флорист без роли менеджера телефонов и денег не видит.</p></div>`;
 };
 pages.team = async (_, my) => {
   const draw = async () => {
     const r = await api('GET', '/team'); if (stale(my)) return;
-    view().innerHTML = pageHead('Команда', 'Сотрудники вашей студии и их доступ') + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b> <span class="badge ${{ manager: 'b-new', florist: 'b-ready', director: 'b-delivery' }[u.role]}">${ROLE_RU[u.role]}</span>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}</div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : S.tenant.is_demo ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
-      <div class="card"><h2>Добавить сотрудника</h2>${S.tenant.is_demo ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
-      <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${S.user.role === 'director' ? '<option value="director">Директор (финансы)</option>' : ''}</select></div><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
-    if ($('#tf')) $('#tf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#tf'), {}); const b = $('button', e.target); busy(b, true); try { await api('POST', '/team', Object.fromEntries(new FormData(e.target))); toast('Сотрудник добавлен', 'good'); await draw(); } catch (x) { busy(b, false); if (x.status === 422 || x.status === 409) fieldErrors($('#tf'), x.fields); else toast(errMsg(x), 'bad'); } };
+    const ro = S.tenant.is_demo, iAmDir = S.user.role === 'director';
+    const canEdit = u => !ro && (iAmDir || u.role !== 'director');
+    const roleCtl = u => !canEdit(u) ? `<span class="badge ${{ manager: 'b-new', florist: 'b-ready', director: 'b-delivery' }[u.role]}">${roleText(u)}</span>`
+      : `<div class="row wrap role-ctl">${u.id === S.user.id ? `<span class="badge ${{ manager: 'b-new', director: 'b-delivery', florist: 'b-ready' }[u.role]}">${ROLE_RU[u.role]}</span>`
+        : `<select data-setrole="${u.id}" aria-label="Роль: ${esc(u.name)}">${['florist', 'manager', ...(iAmDir ? ['director'] : [])].map(k => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE_RU[k]}</option>`).join('')}</select>`}
+        ${u.role !== 'florist' ? `<label class="chk-inline"><input type="checkbox" data-also="${u.id}" ${u.also_florist ? 'checked' : ''}> ещё и флорист</label>` : ''}</div>`;
+    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+      <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
+      <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select></div>
+      <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
+    if ($('#tf')) {
+      $('#t-role').onchange = () => $('#t-also-box').classList.toggle('hide', $('#t-role').value === 'florist');
+      $('#tf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#tf'), {}); const b = $('button', e.target); busy(b, true); const body = Object.fromEntries(new FormData(e.target)); body.also_florist = $('#t-also').checked; try { await api('POST', '/team', body); toast('Сотрудник добавлен', 'good'); await draw(); } catch (x) { busy(b, false); if (x.status === 422 || x.status === 409) fieldErrors($('#tf'), x.fields); else toast(errMsg(x), 'bad'); } };
+    }
+    const setRoles = async (uid, body) => {
+      try {
+        await api('POST', `/team/${uid}/roles`, body); toast('Роль сохранена', 'good');
+        if (uid === S.user.id) { const me = await api('GET', '/me'); S.user = me.user; renderShell('team'); }
+      } catch (x) { toast(errMsg(x), 'bad'); }
+      await draw();
+    };
+    view().onchange = e => {
+      const r1 = e.target.closest('select[data-setrole]'), a = e.target.closest('input[data-also]');
+      if (r1) setRoles(r1.dataset.setrole, { role: r1.value });
+      if (a) setRoles(a.dataset.also, { also_florist: a.checked });
+    };
     view().onclick = async e => { const b = e.target.closest('[data-tog]'); if (!b) return; busy(b, true); try { await api('POST', `/team/${b.dataset.tog}/active`, { active: b.dataset.to === 'true' }); await draw(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); } };
   };
   await draw();
 };
+/* Площадки: Kaspi — по токену магазина; Wolt и Flowwow — после доступа от площадки */
+pages.integrations = async (_, my) => {
+  const ro = S.tenant.is_demo;
+  const when = t => t ? fmtWhen(t) : '—';
+  const draw = k => {
+    view().innerHTML = pageHead('Площадки', 'Заказы с площадок попадают на доску сами, с пометкой канала и оплатой') + `<div class="two">
+      <div class="card" id="kaspi"><div class="row between wrap"><h2 style="margin:0">Kaspi Магазин</h2>${k.connected ? (k.enabled ? '<span class="badge b-ready">Подключён</span>' : '<span class="badge b-cancelled">Выключен</span>') : '<span class="badge b-warn">Не подключён</span>'}</div>
+        ${k.connected ? `<dl class="kv" style="margin-top:12px"><dt>Токен</dt><dd>••••${esc(k.token_tail)}</dd><dt>Последняя проверка</dt><dd>${when(k.last_sync)}</dd><dt>Последняя удачная</dt><dd>${when(k.last_ok)}</dd><dt>Загружено заказов</dt><dd>${k.imported}</dd></dl>
+          ${k.last_error ? `<div class="alert warn" style="margin-top:10px"><b>Что-то пошло не так</b>${esc(k.last_error)}</div>` : ''}` : '<p class="muted small" style="margin-top:8px">Новые заказы магазина в Kaspi будут появляться на доске сами: имя и телефон покупателя, адрес, дата доставки, сумма (оплачено через Kaspi). Проверка — раз в 2 минуты, пока открыта доска.</p>'}
+        ${ro ? '<p class="muted small" style="margin-top:10px">В демо-студии подключение закрыто.</p>' : `<form id="kf" novalidate style="margin-top:12px"><div class="fld" data-fld="token"><label for="k-token">${k.connected ? 'Новый токен' : 'Токен API магазина'}</label><input id="k-token" type="password" autocomplete="off" maxlength="200" placeholder="Кабинет Kaspi → Настройки → Токен API"></div>
+          <div class="row wrap"><button class="btn pri" type="submit">${k.connected ? 'Заменить токен' : 'Подключить'}</button>${k.connected ? `<button class="btn" type="button" id="ksync">Проверить сейчас</button><button class="btn" type="button" id="ktog">${k.enabled ? 'Выключить' : 'Включить'}</button><button class="btn danger" type="button" id="kdel">Отключить</button>` : ''}</div></form>`}
+        <p class="muted small" style="margin-top:12px">Токен хранится зашифрованным и не показывается после сохранения. Загрузка — бета: первые дни сверяйте заказы с кабинетом Kaspi.</p></div>
+      <div class="card"><h2>Wolt и Flowwow</h2><p class="muted small" style="margin-top:8px"><b>Wolt</b> даёт доступ к заказам только партнёрам-интеграторам после проверки. <b>Flowwow</b> держит API продавца в закрытом тестировании. Когда площадка выдаст вам доступ, подключим так же, как Kaspi. Пока вносите такие заказы вручную, канал выбирается в новом заказе.</p></div></div>`;
+  };
+  const load = async () => { const k = await api('GET', '/integrations/kaspi'); if (stale(my)) return; draw(k); };
+  view().onsubmit = async e => {
+    if (e.target.id !== 'kf') return; e.preventDefault();
+    const b = $('button[type=submit]', e.target); busy(b, true); fieldErrors(e.target, {});
+    try { await api('PUT', '/integrations/kaspi', { token: $('#k-token').value.trim() }); S.kaspi = undefined; toast('Kaspi подключён', 'good'); await load(); }
+    catch (x) { busy(b, false); if (x.status === 422) fieldErrors(e.target, x.fields); else toast(errMsg(x), 'bad'); }
+  };
+  view().onclick = async e => {
+    const id = e.target.id; if (!['ksync', 'ktog', 'kdel'].includes(id)) return;
+    busy(e.target, true, id === 'ksync' ? 'Проверяем…' : undefined);
+    try {
+      if (id === 'ksync') { S.kaspi = undefined; const r = await kaspiTick(null, true); toast(r?.error ? r.error : r?.recent ? 'Проверяли меньше минуты назад' : r?.created?.length ? `Загружено заказов: ${r.created.length}` : 'Новых заказов нет', r?.error ? 'bad' : 'good'); }
+      if (id === 'ktog') { const k = await api('GET', '/integrations/kaspi'); await api('PUT', '/integrations/kaspi', { enabled: !k.enabled }); }
+      if (id === 'kdel') { await api('DELETE', '/integrations/kaspi'); S.kaspi = false; toast('Kaspi отключён'); }
+    } catch (x) { toast(errMsg(x), 'bad'); }
+    await load();
+  };
+  await load();
+};
+/* Каналы заказа: свой список студии (директор). Старые заказы сохраняют свой канал, даже если его убрали из списка. */
+pages.channels = async (_, my) => {
+  const r = await api('GET', '/settings/channels'); if (stale(my)) return;
+  let list = [...r.channels];
+  const ro = S.tenant.is_demo;
+  const draw = () => {
+    view().innerHTML = pageHead('Каналы и город', 'Откуда приходят заказы: эти кнопки менеджер видит в новом заказе, по ним же — выручка по каналам') + `
+      <div class="two"><div class="card"><h2>Ваш список</h2>${ro ? '<p class="muted small">В демо-студии список не меняется. Зарегистрируйте свою студию, чтобы настроить его.</p>' : ''}
+        <ul class="chan-list">${list.map((c, i) => `<li><span class="grow">${esc(c)}</span>${ro ? '' : `<button class="btn sm ghost" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Выше: ${esc(c)}">↑</button><button class="btn sm ghost" data-rm="${i}" ${list.length > 1 ? '' : 'disabled'} aria-label="Убрать: ${esc(c)}">×</button>`}</li>`).join('')}</ul>
+        ${ro ? '' : `<form id="chf" class="row" style="margin-top:12px" novalidate><input id="chn" maxlength="30" placeholder="Новый канал, например Wolt" aria-label="Новый канал"><button class="btn" type="submit">Добавить</button></form>
+        <div class="form-actions"><button class="btn pri" id="chsave">Сохранить список</button><button class="btn ghost" id="chdef">Как по умолчанию</button></div>`}</div>
+        <div class="card"><h2>Быстро добавить</h2><div class="chips">${r.suggest.filter(x => !list.some(c => c.toLowerCase() === x.toLowerCase())).map(x => `<button type="button" class="chip" data-add="${esc(x)}" ${ro ? 'disabled' : ''}>+ ${esc(x)}</button>`).join('') || '<span class="muted small">Всё уже в списке</span>'}</div>
+        <p class="muted small" style="margin-top:12px">Заказы из Kaspi могут приходить сами — подключите магазин на странице <a href="#integrations">«Площадки»</a>.</p></div>
+        <div class="card"><h2>Город студии</h2><p class="muted small">С него начинается адрес в новом заказе; подсказки улиц и домов 2GIS — по Алматы и Астане.</p>
+          <form id="cityf" class="row" style="margin-top:8px" novalidate><select id="city" aria-label="Город студии" ${ro ? 'disabled' : ''}>${[...new Set([S.tenant.city || 'Алматы', ...(S.tenant.cities || [])])].map(c => `<option ${c === S.tenant.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${ro ? '' : '<button class="btn" type="submit">Сохранить</button>'}</form></div></div>`;
+  };
+  const add = v => { v = v.trim().replace(/\s+/g, ' '); if (!v) return; if (list.some(c => c.toLowerCase() === v.toLowerCase())) return toast('Такой канал уже есть'); list.push(v.slice(0, 30)); draw(); };
+  view().onclick = async e => {
+    const up = e.target.closest('[data-up]'), rm = e.target.closest('[data-rm]'), ad = e.target.closest('[data-add]');
+    if (up) { const i = +up.dataset.up; [list[i - 1], list[i]] = [list[i], list[i - 1]]; draw(); }
+    if (rm) { list.splice(+rm.dataset.rm, 1); draw(); }
+    if (ad) add(ad.dataset.add);
+    if (e.target.id === 'chdef') { list = [...r.default]; draw(); }
+    if (e.target.id === 'chsave') {
+      const b = e.target; busy(b, true);
+      try { const x = await api('PUT', '/settings/channels', { channels: list }); S.tenant.channels = x.channels; list = [...x.channels]; toast('Список каналов сохранён', 'good'); draw(); }
+      catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
+    }
+  };
+  view().onsubmit = async e => {
+    if (e.target.id === 'cityf') {
+      e.preventDefault(); const b = $('button', e.target); busy(b, true);
+      try { S.tenant.city = (await api('PUT', '/settings/city', { city: $('#city').value })).city; toast('Город студии сохранён', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(b, false); }
+      return;
+    }
+    if (e.target.id !== 'chf') return; e.preventDefault(); add($('#chn').value); $('#chn')?.focus();
+  };
+  draw();
+};
 pages.more = async () => {
-  const m = isMgr(), row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`;
-  const links = S.user.role === 'director' ? [['payroll', 'Зарплата'], ['fixed', 'Постоянные расходы'], ['taxes', 'Налоги'], ['reports', 'Отчёты'], ['clients', 'Клиенты'], ['stock', 'Склад'], ['log', 'Журнал заказов'], ['team', 'Команда']]
-    : m ? [['log', 'Журнал заказов'], ['team', 'Команда']] : [];
-  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${ROLE_RU[S.user.role].toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
+  const row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`, role = S.user.role;
+  const inTabs = tabsFor(role).map(x => x[0]);
+  const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[0] === 'log' ? 'Журнал заказов' : x[1]]),
+    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : [])];
+  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
 };
 

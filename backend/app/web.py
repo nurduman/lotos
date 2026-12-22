@@ -17,6 +17,9 @@ from .config import Settings
 from .db import Database
 from .errors import ApiError, Conflict, DbUnavailable
 from . import handlers_fin  # noqa: F401 — регистрирует маршруты /api/fin
+from . import handlers_int  # noqa: F401 — регистрирует маршруты /api/integrations
+from . import handlers_addr  # noqa: F401 — регистрирует маршруты /api/address
+from . import handlers_profiles  # noqa: F401 — регистрирует маршруты профилей клиентов
 from .handlers import ROUTES, Ctx
 from .security import read_token
 
@@ -71,7 +74,10 @@ def _make_endpoint(r, db: Database, settings: Settings):
                     u = await repo.current_user(s, claims["sub"])
                     if not u or not u["active"]:
                         return _err(401, "unauthorized", "Войдите заново")
-                    if r.roles and u["role"] not in r.roles:
+                    u = dict(u)
+                    # совмещение ролей: менеджер или директор с отметкой «флорист» может и собирать букеты
+                    u["roles"] = [u["role"]] + (["florist"] if u.get("also_florist") and u["role"] != "florist" else [])
+                    if r.roles and not set(u["roles"]) & set(r.roles):
                         return _err(403, "forbidden", "Это действие недоступно для вашей роли")
                     user = u
                 ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip, db=db)

@@ -5,13 +5,13 @@ import re
 import subprocess
 import sys
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 
 from conftest import OWNER_DSN, PGENV, app_psql, pg
 from app.domain import experiments as ex
-from tests.test_api import Client
+from tests.test_api import Client, today
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -87,7 +87,7 @@ def test_track_whitelist(server, mgr):
 
 
 def test_parse_log_links_order_and_counts_changes(server, mgr):
-    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    tomorrow = (today(server) + timedelta(days=1)).isoformat()  # «завтра» по времени студии, как у сервера
     msg = "Нужны 7 белых роз на завтра к 15:00, ул. Сейфуллина 8, кв. 3. Открытка «Спасибо» +7 701 555 44 33"
     p = mgr.post("/api/orders/parse", {"message": msg, "client": "Метрика Т."}, expect=200).json()
     pid = p["parse_id"]

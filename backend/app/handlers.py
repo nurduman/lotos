@@ -59,6 +59,7 @@ def route(method, path, roles=None, auth=True):
 
 
 MANAGER = ("manager", "director")  # директор может всё, что менеджер
+DIRECTOR = ("director",)
 ANY = ("manager", "florist", "director")
 
 
@@ -85,8 +86,11 @@ def order_view(o: dict, role: str) -> dict:
     o["changed"] = o["edits"] > 0
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
-        for k in ("phone", "addr", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "created_at"):
+        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at"):
             o.pop(k, None)
+        o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
+    else:
+        o["lines_total"] = rules.lines_total(o.get("lines"))
     return o
 
 
@@ -100,7 +104,7 @@ def events_view(events: list[dict], role: str) -> list[dict]:
             if not ch:
                 continue
             out.append({**e, "changes": ch})
-        elif e["kind"] in ("send", "ack", "complete"):
+        elif e["kind"] in ("send", "ack", "complete", "question", "answer"):
             out.append(e)
     return out
 
@@ -148,13 +152,26 @@ def _throttle(key: str, limit=10, window=300, msg="Слишком много п�
 
 
 def tenant_view(t: dict) -> dict:
-    return {"name": t["name"], "is_demo": t["is_demo"], "features": experiments.features(t["id"], t.get("features"))}
+    return {"name": t["name"], "is_demo": t["is_demo"], "features": experiments.features(t["id"], t.get("features")),
+            "channels": t.get("channels") or rules.CHANNELS, "channel_suggest": rules.CHANNEL_SUGGEST,
+            "city": t.get("city") or "Алматы", "cities": list(rules.CITIES)}
 
 
-def _login_result(c: Ctx, u: dict, t: dict):
+def user_view(u: dict) -> dict:
+    """Пользователь для экрана: основная роль и все роли (менеджер может ещё и собирать букеты)."""
+    roles = [u["role"]] + (["florist"] if u.get("also_florist") and u["role"] != "florist" else [])
+    return {"id": u["id"], "name": u["name"], "role": u["role"], "roles": roles, "email": u["email"]}
+
+
+async def _login_result(c: Ctx, u: dict, t: dict):
     token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours)
-    return {"token": token, "user": {"id": u["id"], "name": u["name"], "role": u["role"], "email": u["email"]},
-            "tenant": tenant_view(t)}
+    full = await repo.current_user(c.s, u["id"]) or u  # после set_config студии: видна отметка «ещё и флорист»
+    return {"token": token, "user": user_view({**u, "also_florist": full.get("also_florist", False)}), "tenant": tenant_view(t)}
+
+
+async def studio_channels(c: Ctx) -> list[str]:
+    t = await repo.tenant_info(c.s, c.tid)
+    return (t and t.get("channels")) or rules.CHANNELS
 
 
 @route("POST", "/api/auth/login", auth=False)
@@ -172,7 +189,7 @@ async def login(c: Ctx):
     await limits.clear(c.s, [keys["ip_email"]])
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
-    return _login_result(c, u, t)
+    return await _login_result(c, u, t)
 
 
 @route("POST", "/api/auth/demo", auth=False)
@@ -189,7 +206,7 @@ async def demo_login(c: Ctx):
         raise ApiError(503, "demo_missing", "Демо-данные не готовы, попробуйте ещё раз")
     await c.s.run("SELECT set_config('app.tenant_id', :t, true)", {"t": u["tenant_id"]})
     t = await repo.tenant_info(c.s, u["tenant_id"])
-    return _login_result(c, u, t)
+    return await _login_result(c, u, t)
 
 
 @route("POST", "/api/auth/register", auth=False)
@@ -221,13 +238,13 @@ async def register(c: Ctx):
     t = await repo.tenant_info(c.s, u["tenant_id"])
     feats = experiments.features(t["id"], t["features"])
     await repo.track(c.s, t["id"], u["id"], "studio_registered", {e: feats[e] for e in experiments.EXPERIMENTS})
-    return 201, _login_result(c, u, t)
+    return 201, await _login_result(c, u, t)
 
 
 @route("GET", "/api/me", roles=ANY)
 async def me(c: Ctx):
     t = await repo.tenant_info(c.s, c.tid)
-    return {"user": {k: c.user[k] for k in ("id", "name", "role", "email")}, "tenant": tenant_view(t)}
+    return {"user": user_view(c.user), "tenant": tenant_view(t)}
 
 
 @route("POST", "/api/track", roles=ANY)
@@ -258,11 +275,11 @@ async def orders_list(c: Ctx):
             raise ApiError(422, "validation", "Неверная дата", {"date": "Формат ГГГГ-ММ-ДД"})
         date_val = d
     channel = q.get("channel") or None
-    if channel and channel not in rules.CHANNELS:
+    if channel and channel not in await studio_channels(c):
         raise ApiError(422, "validation", "Неизвестный канал", {"channel": "?"})
     rows = await repo.list_orders(c.s, date=date_val, overdue_before=overdue, q=(q.get("q") or "").strip()[:100] or None,
                                   channel=channel, status=q.get("status") or None, changed=q.get("changed") == "1",
-                                  florist=c.user["role"] == "florist")
+                                  florist=c.user["role"] == "florist" or (q.get("queue") == "1" and "florist" in c.user["roles"]))
     out = []
     for o in rows:
         v = order_view(o, c.user["role"])
@@ -310,6 +327,21 @@ async def orders_dups(c: Ctx):
     return {"duplicates": [{"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]}
 
 
+async def _resolve_lines(c: Ctx, clean: dict, errors: dict) -> None:
+    """Подставляет в строки состава название, единицу и цену со склада студии. Чужие и удалённые позиции — ошибка."""
+    if "lines" not in clean or "lines" in errors:
+        return
+    stock = {r["id"]: r for r in await repo.stock_by_ids(c.s, [x["item_id"] for x in clean["lines"]])}
+    out = []
+    for x in clean["lines"]:
+        it = stock.get(x["item_id"])
+        if not it:
+            errors["lines"] = "Позиции нет на складе — выберите из списка"
+            return
+        out.append({"item_id": it["id"], "name": it["name"], "unit": it["unit"], "qty": x["qty"], "price": it["price"]})
+    clean["lines"] = out
+
+
 async def _send(c: Ctx, o: dict, text: str):
     """Фиксирует, что флорист должен увидеть актуальную версию заказа o."""
     new_status = "assembling" if o["status"] in ("new", "ready") else o["status"]
@@ -319,7 +351,8 @@ async def _send(c: Ctx, o: dict, text: str):
 
 @route("POST", "/api/orders", roles=MANAGER)
 async def orders_create(c: Ctx):
-    clean, errors = rules.validate_order(c.body, c.today)
+    clean, errors = rules.validate_order(c.body, c.today, channels=await studio_channels(c))
+    await _resolve_lines(c, clean, errors)
     errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
@@ -338,6 +371,7 @@ async def orders_create(c: Ctx):
             raise ApiError(409, "duplicate", "Похожий заказ уже есть", extra={"duplicates": [
                 {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
     client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
+    clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
     oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
     o = await repo.get_order(c.s, oid)
@@ -415,7 +449,11 @@ async def order_patch(c: Ctx):
     pay_only = set(c.body) - _PATCH_META <= {"paid", "pay_method"}
     if o["status"] == "cancelled" or (o["status"] == "done" and not pay_only):
         raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя" + (" — можно только отметить оплату" if o["status"] == "done" else ""))
-    clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True)
+    clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True,
+                                         channels=await studio_channels(c) + [o["channel"]])
+    await _resolve_lines(c, clean, errors)
+    if "items" not in errors and not clean.get("items", o["items"]) and not clean.get("lines", o["lines"]):
+        errors["items"] = "Укажите состав букета"
     if clean.get("delivery") == "delivery" and not clean.get("addr", o["addr"]) and "addr" not in errors:
         errors["addr"] = "Укажите адрес доставки"
     if clean.get("delivery") == o["delivery"]:
@@ -433,6 +471,9 @@ async def order_patch(c: Ctx):
     client_id = None
     if "phone" in clean or "name" in clean:
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
+    if client_id or {"recipient_name", "recipient_phone"} & clean.keys():
+        clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id or o["client_id"], clean.get("recipient_name", o["recipient_name"]),
+                                                            clean.get("recipient_phone", o["recipient_phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
     payment = {d["field"] for d in diff} <= rules.PAYMENT_FIELDS
     await repo.add_event(c.s, c.tid, o["id"], c.user, "payment" if payment else "edit",
@@ -476,7 +517,7 @@ async def order_ack(c: Ctx):
     if o["ack_rev"] < o["sent_rev"]:
         await repo.set_order(c.s, o["id"], ack_rev=o["sent_rev"])
         await repo.add_event(c.s, c.tid, o["id"], c.user, "ack", "Флорист прочитал", rev=o["sent_rev"])
-    return {"order": order_view(await repo.get_order(c.s, o["id"]), "florist")}
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), c.user["role"])}
 
 
 @route("POST", "/api/orders/{id}/complete", roles=("florist",))
@@ -492,8 +533,30 @@ async def order_complete(c: Ctx):
     if not isinstance(checklist, list) or len(checklist) != 4 or not all(x is True for x in checklist):
         raise ApiError(422, "validation", "Отметьте все пункты проверки", {"checklist": "Нужно отметить 4 из 4"})
     await repo.set_order(c.s, o["id"], status="ready")
-    await repo.add_event(c.s, c.tid, o["id"], c.user, "complete", "Букет собран (проверка 4 из 4)", rev=o["sent_rev"])
-    return {"order": order_view(await repo.get_order(c.s, o["id"]), "florist")}
+    text = "Букет собран (проверка 4 из 4)"
+    if o["lines"] and not o["stock_done"]:
+        text += await _write_off_lines(c, o)
+        await repo.set_order(c.s, o["id"], stock_done=True)
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "complete", text, rev=o["sent_rev"])
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), c.user["role"])}
+
+
+async def _write_off_lines(c: Ctx, o: dict) -> str:
+    """Списывает цветы и материалы заказа со склада один раз. Если на складе меньше, чем в заказе, списывает
+    сколько есть и пишет в журнал заказа, чего не хватило, — менеджер поправит остаток вручную."""
+    short = []
+    # позиции блокируются по порядку id: два заказа с одинаковыми цветами не ждут друг друга по кругу
+    for x in sorted(o["lines"], key=lambda x: str(x["item_id"])):
+        item = await repo.stock_item(c.s, x["item_id"], lock=True)
+        if not item:
+            short.append(f"{x['name']} (удалена со склада)")
+            continue
+        q = min(int(x["qty"]), item["qty"])
+        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}"):
+            raise RuntimeError("остаток изменился под блокировкой")  # не должно случиться; откатываем весь «Букет собран»
+        if q < int(x["qty"]):
+            short.append(f"{x['name']} — не хватило {int(x['qty']) - q} {x.get('unit', '')}".strip())
+    return ". Списано со склада" + (f"; не хватило: {', '.join(short)}" if short else "")
 
 
 _TRANS = {"new": {"cancelled"}, "assembling": {"cancelled"}, "ready": {"delivery", "done", "cancelled"},
@@ -510,6 +573,34 @@ async def order_status(c: Ctx):
     await repo.set_order(c.s, o["id"], status=new, **extra)
     reason = str(c.body.get("reason") or "").strip()[:200]
     await repo.add_event(c.s, c.tid, o["id"], c.user, "status", f"Статус: {rules.STATUS_RU[o['status']]} → {rules.STATUS_RU[new]}" + (f". {reason}" if reason else ""))
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
+
+
+def _message(c: Ctx) -> str:
+    text = str(c.body.get("text") or "").strip()
+    if not text:
+        raise ApiError(422, "validation", "Напишите сообщение", {"text": "Напишите сообщение"})
+    if len(text) > 300:
+        raise ApiError(422, "validation", "Слишком длинно", {"text": "Максимум 300 символов"})
+    return text
+
+
+@route("POST", "/api/orders/{id}/question", roles=("florist",))
+async def order_question(c: Ctx):
+    """Флорист спрашивает менеджера прямо из заказа: «нет пионов — чем заменить?». Вопрос виден на доске."""
+    o = await _load(c, c.params["id"])
+    if not (o["sent_rev"] > 0 and o["status"] in ("assembling", "ready")):
+        raise ApiError(404, "not_found", "Заказ не найден или ещё не передан на сборку")
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "question", _message(c))
+    return {"ok": True}
+
+
+@route("POST", "/api/orders/{id}/answer", roles=MANAGER)
+async def order_answer(c: Ctx):
+    o = await _load(c, c.params["id"])
+    if o["question"] != "open":
+        raise ApiError(409, "no_question", "Открытого вопроса флориста нет")
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "answer", _message(c))
     return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
 
 
@@ -562,11 +653,32 @@ async def stock_add(c: Ctx):
     except Exception:
         raise ApiError(422, "validation", "Количество — целое число от 0", {"qty": "Введите целое число"})
     unit = (str(c.body.get("unit") or "шт").strip() or "шт")[:10]
+    price = _price(c)
     try:
-        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn)
+        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price)
     except Conflict:
         raise ApiError(409, "exists", "Такая позиция уже есть на складе", {"name": "Уже есть"})
     return 201, {"item": item}
+
+
+def _price(c: Ctx) -> int:
+    """Цена продажи за единицу, целые тенге. Пусто — 0 (позиция не участвует в расчёте суммы)."""
+    raw = str(c.body.get("price") if c.body.get("price") is not None else "0").replace(" ", "").replace("\u00a0", "")
+    try:
+        p = int(raw or 0)
+        if p < 0 or p > 10_000_000:
+            raise ValueError
+        return p
+    except ValueError:
+        raise ApiError(422, "validation", "Цена — целое число в тенге", {"price": "Введите целое число от 0"})
+
+
+@route("PATCH", "/api/stock/{id}", roles=MANAGER)
+async def stock_set_price(c: Ctx):
+    row = await repo.set_stock_price(c.s, uuid_ok(c.params["id"]), _price(c))
+    if not row:
+        raise ApiError(404, "not_found", "Позиция не найдена")
+    return {"item": row}
 
 
 def _qty(c: Ctx) -> int:
@@ -636,6 +748,7 @@ async def team_add(c: Ctx):
     need(c.body, "name", "email", "password")
     name, email, pw = str(c.body["name"]).strip(), str(c.body["email"]).strip().lower(), str(c.body["password"])
     role = c.body.get("role", "florist")
+    also_florist = bool(c.body.get("also_florist")) and role != "florist"
     errs = {}
     if role not in ("manager", "florist", "director"):
         errs["role"] = "Роль: manager, florist или director"
@@ -652,7 +765,41 @@ async def team_add(c: Ctx):
     if await repo.auth_by_email(c.s, email):
         raise ApiError(409, "email_taken", "Эта почта уже зарегистрирована", {"email": "Эта почта уже зарегистрирована"})
     h = await asyncio.to_thread(hash_password, pw)
-    return 201, {"user": await repo.add_user(c.s, c.tid, email, name, role, h)}
+    return 201, {"user": await repo.add_user(c.s, c.tid, email, name, role, h, also_florist)}
+
+
+@route("POST", "/api/team/{id}/roles", roles=MANAGER)
+async def team_roles(c: Ctx):
+    """Роль сотрудника и совмещение «ещё и флорист». Права ролей фиксированы и проверяются на сервере."""
+    await deny_in_demo(c, "менять роли сотрудников")
+    uid = uuid_ok(c.params["id"])
+    target = next((u for u in await repo.list_team(c.s) if u["id"] == uid), None)
+    if not target:
+        raise ApiError(404, "not_found", "Сотрудник не найден")
+    role = c.body.get("role", target["role"])
+    if role not in ("manager", "florist", "director"):
+        raise ApiError(422, "validation", "Выберите роль", {"role": "manager, florist или director"})
+    if c.user["role"] != "director" and "director" in (role, target["role"]):
+        raise ApiError(403, "forbidden", "Назначать и менять директора может только директор")
+    if uid == c.user["id"] and role != target["role"]:
+        raise ApiError(409, "self", "Нельзя сменить роль самому себе — попросите директора")
+    also = bool(c.body.get("also_florist", target["also_florist"])) and role != "florist"
+    return {"user": await repo.set_user_roles(c.s, uid, role, also)}
+
+
+@route("GET", "/api/settings/channels", roles=MANAGER)
+async def channels_get(c: Ctx):
+    return {"channels": await studio_channels(c), "suggest": rules.CHANNEL_SUGGEST, "default": rules.CHANNELS}
+
+
+@route("PUT", "/api/settings/channels", roles=DIRECTOR)
+async def channels_put(c: Ctx):
+    await deny_in_demo(c, "менять список каналов")
+    channels, err = rules.clean_channels(c.body.get("channels"))
+    if err:
+        raise ApiError(422, "validation", err, {"channels": err})
+    await repo.set_channels(c.s, c.tid, channels)
+    return {"channels": channels}
 
 
 @route("POST", "/api/team/{id}/active", roles=MANAGER)

@@ -19,3 +19,5 @@ services:
         generateValue: true
       - key: DEMO_MODE
         value: "true"
+      - key: DGIS_API_KEY  # ключ 2GIS для подсказок адреса; вводится вручную в панели Render, в репозитории не хранится
+        sync: false
