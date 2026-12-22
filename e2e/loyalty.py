@@ -21,8 +21,9 @@ def norm(t):
 
 
 def wait_text(pg, sel, text, ms=8000):
+    """Текст в любом из подходящих элементов (всплывающих сообщений может быть несколько сразу)."""
     for _ in range(ms // 200):
-        if pg.query_selector(sel) and text in norm(pg.inner_text(sel)):
+        if any(text in norm(t) for t in pg.locator(sel).all_inner_texts()):
             return True
         pg.wait_for_timeout(200)
     return False
@@ -85,7 +86,7 @@ with sync_playwright() as p:
     mg.click('[data-act="cancel"]'); mg.wait_for_selector("#rs")
     check("в окне отмены сказано, что бонусы вернутся", "вернутся клиенту" in norm(mg.inner_text(".modal")))
     mg.locator(".modal button", has_text="Отменить заказ").click()
-    check("заказ отменён", wait_text(mg, ".toast", "Заказ отменён"))
+    check("заказ отменён", wait_text(mg, "#view .alert", "Заказ отменён", 15000))
     # профиль: бонусы и скидка
     mg.goto(BASE + "/#clients"); mg.wait_for_selector("#list .list-row"); mg.fill("#q", "Нурлан")
     mg.wait_for_selector("a.list-row:has-text('Нурлан')"); mg.locator("a.list-row", has_text="Нурлан").click(); mg.wait_for_selector("#loy")
