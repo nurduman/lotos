@@ -34,7 +34,9 @@ async def client_profile(c: Ctx):
     return {"client": cl, "stats": await repo.client_stats(c.s, cl["id"]), "favorites": await repo.client_favorites(c.s, cl["id"]),
             "recipients": await repo.list_recipients(c.s, cl["id"]), "dates": await _dates(c, cl["id"]),
             "addresses": await repo.client_addresses(c.s, cl["id"]),
-            "orders": [order_view(o, "manager") for o in await repo.client_orders(c.s, cl["id"])]}
+            "orders": [order_view(o, "manager") for o in await repo.client_orders(c.s, cl["id"])],
+            "loyalty": {"bonus": await repo.bonus_balance(c.s, cl["id"]), "moves": await repo.bonus_moves(c.s, cl["id"]),
+                        "discount_pct": cl["discount_pct"], **{k: (float(v) if k == "cashback_pct" else v) for k, v in (await repo.loyalty(c.s, c.tid)).items()}}}
 
 
 @route("POST", "/api/clients/{id}/dates", roles=MANAGER)

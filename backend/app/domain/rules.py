@@ -1,6 +1,7 @@
 """Чистая бизнес-логика без БД и HTTP: нормализация, валидация, diff, дубликаты."""
 import re
 from datetime import date, datetime
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 
 CHANNELS = ["Instagram", "WhatsApp", "Telegram", "Телефон", "Kaspi", "Flowwow", "Магазин"]
 # Каналы, которые студия может добавить к своему списку одним нажатием (сам список студия правит в настройках)
@@ -19,11 +20,12 @@ LABELS = {
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
     "items": "Состав", "pack": "Упаковка", "card": "Открытка", "comment": "Комментарий",
     "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
+    "bonus_used": "Оплачено бонусами",
 }
 TRACKED = list(LABELS)
 # какие изменения важны флористу (остальное — внутренние)
 # изменения только этих полей — «оплата», а не правка заказа: флористу не важны и не делают заказ «изменённым»
-PAYMENT_FIELDS = {"paid", "pay", "pay_method"}
+PAYMENT_FIELDS = {"paid", "pay", "pay_method", "bonus_used"}
 FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "pack", "card", "comment", "delivery", "recipient_name"}
 
 # Структурированный адрес доставки: из частей сервер собирает строку addr (её видят поиск, дубли, курьер и WhatsApp)
@@ -513,3 +515,43 @@ def upcoming_dates(rows: list[dict], today: date, days: int = 14) -> list[dict]:
         out.append({**r, "next": nd.isoformat(), "days_left": left, "due": left <= r["remind_days"],
                     "age": nd.year - r["year"] if r.get("year") else None})
     return sorted(out, key=lambda x: (x["days_left"], x["title"]))
+
+
+# ---------- скидки и бонусы (docs/design/LOYALTY_PRICING.md) ----------
+def int_field(v, lo, hi) -> int | None:
+    """Целое lo..hi из формы (строка «1 000» тоже), иначе None."""
+    try:
+        n = int(str(v if v is not None else "").replace(" ", "").replace("\u00a0", "") or 0)
+    except ValueError:
+        return None
+    return n if lo <= n <= hi else None
+
+
+def pct_field(v, hi) -> Decimal | None:
+    """Процент 0..hi с одним знаком после запятой («2,5» тоже)."""
+    try:
+        d = Decimal(str(v if v is not None else "").replace(",", ".").strip() or "0")
+    except Exception:
+        return None
+    if not d.is_finite() or d < 0 or d > hi or d != d.quantize(Decimal("0.1")):
+        return None
+    return d
+
+
+def bonus_cap(gross: int, max_pct: int) -> int:
+    """Сколько бонусов можно списать с заказа: не больше max_pct % цены продажи (до бонусов), вниз до тенге."""
+    return int((Decimal(gross) * Decimal(max_pct) / 100).to_integral_value(ROUND_FLOOR))
+
+
+def bonus_accrual(price: int, paid: int, pct) -> int:
+    """Бонусы за выполненный заказ: процент от полученных денег (не больше суммы заказа), вниз до тенге."""
+    base = max(0, min(int(paid or 0), int(price or 0)))
+    return int((Decimal(base) * Decimal(str(pct)) / 100).to_integral_value(ROUND_FLOOR))
+
+
+def price_vs_lines(sale: int, lines_sum: int) -> dict | None:
+    """Наценка (+) или скидка (−) цены продажи к сумме по составу, в % с одним знаком. None — сравнивать не с чем."""
+    if not lines_sum or sale is None:
+        return None
+    pct = ((Decimal(sale) - Decimal(lines_sum)) * 100 / Decimal(lines_sum)).quantize(Decimal("0.1"), ROUND_HALF_UP)
+    return {"diff": int(sale) - int(lines_sum), "pct": float(pct)}

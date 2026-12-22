@@ -86,11 +86,14 @@ def order_view(o: dict, role: str) -> dict:
     o["changed"] = o["edits"] > 0
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
-        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at"):
+        for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at",
+                  "bonus_used", "bonus_accrued"):
             o.pop(k, None)
         o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
     else:
         o["lines_total"] = rules.lines_total(o.get("lines"))
+        # цена продажи (до оплаты бонусами) против суммы по составу: наценка или скидка
+        o["price_vs_lines"] = rules.price_vs_lines((o.get("price") or 0) + (o.get("bonus_used") or 0), o["lines_total"])
     return o
 
 
@@ -354,6 +357,7 @@ async def orders_create(c: Ctx):
     clean, errors = rules.validate_order(c.body, c.today, channels=await studio_channels(c))
     await _resolve_lines(c, clean, errors)
     errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
+    bonus = _bonus_field(c, errors)
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
     # Повтор той же формы (двойной клик, повтор после обрыва связи) возвращает уже созданный заказ
@@ -372,7 +376,12 @@ async def orders_create(c: Ctx):
                 {"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]})
     client_id = await repo.upsert_client(c.s, c.tid, clean["name"], clean["phone"])
     clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
+    if bonus:
+        await _check_bonus(c, client_id, 0, bonus, clean.get("price", 0))
+        clean["bonus_used"] = bonus
     oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
+    if bonus:
+        await repo.add_bonus(c.s, c.tid, c.user, client_id, -bonus, "redeem", "Оплата заказа бонусами", oid)
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
     o = await repo.get_order(c.s, oid)
     if c.body.get("send"):
@@ -462,8 +471,11 @@ async def order_patch(c: Ctx):
         errors.update(rules.settle_payment(clean, o))
     if "due_date" in clean and clean["due_date"] != o["due_date"] and rules.parse_date(clean["due_date"]) < c.today:
         errors["due_date"] = "Дата уже прошла"
+    bonus = _bonus_field(c, errors) if "bonus_used" in c.body else None
     if errors:
         raise ApiError(422, "validation", "Проверьте выделенные поля", errors)
+    if bonus is not None and bonus != o["bonus_used"]:
+        clean["bonus_used"] = bonus
     await _check_stale(c, o, clean)
     diff = rules.diff_order(o, clean)
     if not diff:
@@ -471,10 +483,23 @@ async def order_patch(c: Ctx):
     client_id = None
     if "phone" in clean or "name" in clean:
         client_id = await repo.upsert_client(c.s, c.tid, clean.get("name", o["name"]), clean.get("phone", o["phone"]))
+    moved = client_id and client_id != o["client_id"]
+    if moved and (o["bonus_used"] or clean.get("bonus_used")):
+        raise ApiError(422, "validation", "Бонусы списаны с другого заказчика. Сначала верните их (поставьте 0), потом меняйте телефон.",
+                       {"bonus_used": "Списаны с прежнего заказчика"})
+    new_price = clean.get("price", o["price"])
+    if "bonus_used" in clean:
+        await _check_bonus(c, o["client_id"], o["bonus_used"], clean["bonus_used"], new_price)
+    elif o["bonus_used"] and "price" in clean and o["bonus_used"] > rules.bonus_cap(new_price + o["bonus_used"], (await repo.loyalty(c.s, c.tid))["bonus_max_pct"]):
+        raise ApiError(422, "validation", "Бонусами оплачено больше, чем можно при такой сумме", {"bonus_used": "Уменьшите оплату бонусами"})
     if client_id or {"recipient_name", "recipient_phone"} & clean.keys():
         clean["recipient_id"] = await repo.upsert_recipient(c.s, c.tid, client_id or o["client_id"], clean.get("recipient_name", o["recipient_name"]),
                                                             clean.get("recipient_phone", o["recipient_phone"]))
     rev = await repo.update_order_fields(c.s, o["id"], clean, client_id)
+    if "bonus_used" in clean:
+        d = clean["bonus_used"] - o["bonus_used"]
+        await repo.add_bonus(c.s, c.tid, c.user, o["client_id"], -d, "redeem" if d > 0 else "refund",
+                             "Оплата заказа бонусами" if d > 0 else "Бонусы возвращены: оплату бонусами уменьшили", o["id"])
     payment = {d["field"] for d in diff} <= rules.PAYMENT_FIELDS
     await repo.add_event(c.s, c.tid, o["id"], c.user, "payment" if payment else "edit",
                          "Отмечена оплата" if payment else ", ".join(d["label"] for d in diff), changes=diff, rev=rev)
@@ -483,6 +508,10 @@ async def order_patch(c: Ctx):
     if fid:
         eprops["form_id"] = fid
     await repo.track(c.s, c.tid, c.user["id"], "order_edited", eprops)
+    if o["status"] == "done" and "paid" in clean:
+        await _accrue(c, await repo.get_order(c.s, o["id"]))
+    if o["stock_done"] and "lines" in clean:
+        await _restock(c, await repo.get_order(c.s, o["id"]))
     notified = False
     florist_relevant = any(d["field"] in rules.FLORIST_FIELDS for d in diff)
     if c.body.get("notify") and o["sent_rev"] > 0 and o["status"] in ("assembling", "ready") and florist_relevant:
@@ -552,11 +581,83 @@ async def _write_off_lines(c: Ctx, o: dict) -> str:
             short.append(f"{x['name']} (удалена со склада)")
             continue
         q = min(int(x["qty"]), item["qty"])
-        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}"):
+        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}", o["id"]):
             raise RuntimeError("остаток изменился под блокировкой")  # не должно случиться; откатываем весь «Букет собран»
         if q < int(x["qty"]):
             short.append(f"{x['name']} — не хватило {int(x['qty']) - q} {x.get('unit', '')}".strip())
     return ". Списано со склада" + (f"; не хватило: {', '.join(short)}" if short else "")
+
+
+def _bonus_field(c: Ctx, errors: dict) -> int:
+    v = rules.int_field(c.body.get("bonus_used"), 0, 100_000_000)
+    if v is None:
+        errors["bonus_used"] = "Бонусы — целое число от 0"
+        return 0
+    return v
+
+
+async def _check_bonus(c: Ctx, client_id, old: int, new: int, price: int):
+    """Оплата бонусами: не больше баланса клиента и не больше разрешённой доли цены. Клиент заблокирован до конца транзакции."""
+    if new == old:
+        return
+    if not client_id:
+        raise ApiError(422, "validation", "Бонусы есть только у заказчика с телефоном", {"bonus_used": "Укажите телефон заказчика"})
+    cap = rules.bonus_cap(price + new, (await repo.loyalty(c.s, c.tid))["bonus_max_pct"])
+    if new > cap:
+        raise ApiError(422, "validation", f"Бонусами можно оплатить не больше {cap} ₸ этого заказа", {"bonus_used": f"Не больше {cap}"})
+    balance = await repo.bonus_balance(c.s, client_id, lock=True)
+    if new - old > balance:
+        raise ApiError(422, "validation", f"У клиента только {max(balance, 0)} бонусов", {"bonus_used": f"Доступно {max(balance, 0)}"})
+
+
+async def _accrue(c: Ctx, o: dict):
+    """Бонусы за выполненный заказ — от полученных денег. Доплатили позже — доначисляем, исправили оплату вниз — списываем разницу."""
+    if not o["client_id"]:
+        return
+    target = rules.bonus_accrual(o["price"], o["paid"], (await repo.loyalty(c.s, c.tid))["cashback_pct"])
+    d = target - o["bonus_accrued"]
+    if d:
+        await repo.add_bonus(c.s, c.tid, c.user, o["client_id"], d, "accrue" if d > 0 else "revoke",
+                             f"За заказ №{o['number']}" if d > 0 else f"Исправлена оплата заказа №{o['number']}", o["id"])
+        await repo.set_order(c.s, o["id"], bonus_accrued=target)
+
+
+async def _restock(c: Ctx, o: dict, cancel=False) -> str:
+    """Склад по заказу, который уже собран: при отмене — всё списанное обратно; при правке состава — только разница.
+    Позиции блокируются по порядку id, как при сборке. Возвращает текст для журнала."""
+    have = await repo.order_stock_net(c.s, o["id"])
+    want = {}
+    if not cancel:
+        for x in o["lines"] or []:
+            want[str(x["item_id"])] = want.get(str(x["item_id"]), 0) + int(x["qty"])
+    names = {str(x["item_id"]): x for x in o["lines"] or []}
+    back, more, short = [], [], []
+    for iid in sorted(set(have) | set(want)):
+        d = want.get(iid, 0) - have.get(iid, 0)
+        if not d:
+            continue
+        item = await repo.stock_item(c.s, iid, lock=True)
+        if not item:
+            short.append(f"{names.get(iid, {}).get('name', 'позиция')} (удалена со склада)")
+            continue
+        if d < 0:
+            await repo.stock_change(c.s, c.tid, c.user, iid, -d, "receive", f"Возврат: заказ №{o['number']}" + (" отменён" if cancel else " изменён"), o["id"])
+            back.append(f"{item['name']} {-d}")
+        else:
+            q = min(d, item["qty"])
+            if q and not await repo.stock_change(c.s, c.tid, c.user, iid, -q, "writeoff", f"Заказ №{o['number']} (досписано)", o["id"]):
+                raise RuntimeError("остаток изменился под блокировкой")
+            if q:
+                more.append(f"{item['name']} {q}")
+            if q < d:
+                short.append(f"{item['name']} — не хватило {d - q}")
+    parts = ([f"возвращено на склад: {', '.join(back)}"] if back else []) + ([f"досписано: {', '.join(more)}"] if more else []) + \
+            ([f"не хватило: {', '.join(short)}"] if short else [])
+    text = "; ".join(parts)
+    text = ". " + text[:1].upper() + text[1:] if text else ""
+    if text and not cancel:
+        await repo.add_event(c.s, c.tid, o["id"], c.user, "stock", "Склад пересчитан по новому составу" + text)
+    return text
 
 
 _TRANS = {"new": {"cancelled"}, "assembling": {"cancelled"}, "ready": {"delivery", "done", "cancelled"},
@@ -570,9 +671,21 @@ async def order_status(c: Ctx):
     if new not in _TRANS.get(o["status"], set()):
         raise ApiError(409, "bad_transition", f"Нельзя перевести из «{rules.STATUS_RU[o['status']]}» в «{rules.STATUS_RU.get(new, '?')}»")
     extra = {"sent_rev": 0, "ack_rev": 0} if new == "new" else {}
+    note = ""
+    if new == "cancelled":
+        if o["bonus_used"]:
+            # бонусы — клиенту обратно; сумма заказа снова полная, иначе при возобновлении он заплатит меньше
+            await repo.add_bonus(c.s, c.tid, c.user, o["client_id"], o["bonus_used"], "refund", "Заказ отменён", o["id"])
+            extra.update(bonus_used=0, price=o["price"] + o["bonus_used"])
+            note += f". Бонусы возвращены клиенту: {o['bonus_used']}"
+        if o["stock_done"] and c.body.get("return_stock", True) is not False:
+            note += await _restock(c, o, cancel=True)
+            extra["stock_done"] = False
     await repo.set_order(c.s, o["id"], status=new, **extra)
     reason = str(c.body.get("reason") or "").strip()[:200]
-    await repo.add_event(c.s, c.tid, o["id"], c.user, "status", f"Статус: {rules.STATUS_RU[o['status']]} → {rules.STATUS_RU[new]}" + (f". {reason}" if reason else ""))
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "status", f"Статус: {rules.STATUS_RU[o['status']]} → {rules.STATUS_RU[new]}" + (f". {reason}" if reason else "") + note)
+    if new == "done":
+        await _accrue(c, await repo.get_order(c.s, o["id"]))
     return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
 
 

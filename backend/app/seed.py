@@ -5,6 +5,7 @@ import secrets
 from datetime import date, timedelta
 
 from . import repo
+from .domain import rules
 from .config import Settings
 from .security import hash_password
 
@@ -57,6 +58,19 @@ async def _seed_dates(s, tid: str, today: date):
         await repo.add_date(s, tid, cl["id"], {"title": title, "month": d.month, "day": d.day, "year": year, "recipient_id": rec and rec["id"]})
 
 
+async def _seed_loyalty(s, tid: str, mgr: dict):
+    """Демо бонусов: 5 % кэшбэк, до 30 % заказа бонусами; у Алии бонусы за выполненный заказ, у Нурлана — личная скидка и подарок."""
+    await repo.set_loyalty(s, tid, "5", 30)
+    for o in await s.fetch("SELECT id, number, client_id, price, paid FROM orders WHERE status = 'done' ORDER BY number"):
+        amount = rules.bonus_accrual(o["price"], o["paid"], 5)
+        if amount:
+            await repo.add_bonus(s, tid, mgr, o["client_id"], amount, "accrue", f"За заказ №{o['number']}", o["id"])
+            await s.run("UPDATE orders SET bonus_accrued = CAST(:b AS text)::int WHERE id = CAST(:i AS uuid)", {"b": amount, "i": o["id"]})
+    n = await s.one("SELECT id FROM clients WHERE phone = '+77000000008'")
+    await repo.set_discount(s, n["id"], 10)
+    await repo.add_bonus(s, tid, mgr, n["id"], 2000, "manual", "Подарок к годовщине свадьбы")
+
+
 async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
     y, tm = today - timedelta(days=1), today + timedelta(days=1)
     await _order(s, tid, mgr, flor, day=y, time="12:00", name="Алия К.", phone="+77000000001", addr="ул. Абая 12, кв. 12", items="Розы красные, 15 шт.",
@@ -80,6 +94,7 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
                  channel="Телефон", price=36000, paid=10000, card="Любимой жене",
                  recipient_name="Жанар М.", recipient_phone="+77000000012")
     await _seed_dates(s, tid, today)
+    await _seed_loyalty(s, tid, mgr)
     for name, unit, qty, mn, price in [("Розы красные", "шт", 40, 20, 900), ("Розы белые", "шт", 12, 15, 1000), ("Пионы", "шт", 18, 10, 2500),
                                        ("Тюльпаны", "шт", 60, 30, 600), ("Хризантемы", "шт", 25, 15, 700), ("Герберы", "шт", 8, 10, 800),
                                        ("Эвкалипт", "ветка", 20, 5, 500), ("Бумага крафт", "м", 30, 10, 500), ("Лента атласная", "рул", 14, 5, 300)]:

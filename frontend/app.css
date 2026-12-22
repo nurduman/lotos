@@ -359,3 +359,16 @@ label,.lbl{font-weight:600;font-size:var(--fs-sm);display:block;margin-bottom:5p
 .date-form .chk-inline,.date-form>button{grid-column:1/-1;justify-self:start}
 .date-form>button{margin-top:8px}
 @media (max-width:600px){.date-form{grid-template-columns:1fr}}
+/* Скидки и бонусы; цена к составу */
+.pvl{display:inline-block;font-weight:700;font-size:var(--fs-sm,13px);padding:1px 8px;border-radius:999px;white-space:nowrap}
+.pvl.up{background:var(--okbg);color:var(--ok)} .pvl.down{background:var(--amberbg);color:var(--amber)} .pvl.eq{background:var(--greybg);color:var(--grey)}
+.loyal{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;background:var(--okbg);border-radius:var(--r-sm);padding:10px 12px;margin-bottom:12px;font-size:var(--fs-md)}
+.loy-bal{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:4px}
+.loy-bal b{font-size:26px;font-weight:800;letter-spacing:-.02em}
+.disc-form{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-top:10px}
+.disc-form .fld{flex:1 1 180px;margin:0}
+.disc-form>button{margin-top:24px}
+.loy-manual{margin-top:10px} .loy-manual summary{cursor:pointer;font-weight:600;min-height:var(--tap);display:flex;align-items:center}
+.loy-moves{list-style:none;margin:12px 0 0;padding:0}
+.loy-moves li{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line2)}
+.loy-moves b{min-width:64px} .loy-moves b.pos{color:var(--ok)}
