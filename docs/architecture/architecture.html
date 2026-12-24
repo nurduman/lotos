@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Лотос CRM — техническая архитектура</title>
+<style>
+  :root{--ink:#1d2a24;--muted:#5b6b63;--line:#d9ded9;--green:#1f5a3d;--ok:#2e7d4f;--okbg:#e8f4ec;--amber:#a46200;--amberbg:#fdf3e1;--red:#b3261e;--redbg:#fbe9e7;--blue:#2b5fb8;--bluebg:#eef3fb;--grey:#8a958f}
+  *{box-sizing:border-box}
+  body{font-family:Inter,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);margin:0;background:#fff;font-size:13px;line-height:1.45}
+  .page{width:1400px;margin:0 auto;padding:28px 36px}
+  h1{font-size:26px;margin:0 0 4px}
+  h2{font-size:18px;margin:26px 0 10px;color:var(--green)}
+  .sub{color:var(--muted);margin:0 0 14px}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin:6px 0 10px;font-size:12px;color:var(--muted)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .sw{width:14px;height:14px;border-radius:4px;display:inline-block;border:2px solid}
+  table{border-collapse:collapse;width:100%;margin:6px 0 4px}
+  th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#f4f6f4;font-weight:700}
+  .tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap}
+  .t-red{background:var(--redbg);color:var(--red)} .t-amber{background:var(--amberbg);color:var(--amber)} .t-ok{background:var(--okbg);color:var(--ok)} .t-grey{background:#eef0ee;color:#4b5650}
+  .num{display:inline-flex;width:20px;height:20px;border-radius:50%;background:var(--red);color:#fff;font-weight:700;font-size:11px;align-items:center;justify-content:center}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  .note{font-size:11.5px;color:var(--muted)}
+  .pb{page-break-before:always}
+  svg text{font-family:Inter,"Segoe UI",Roboto,Arial,sans-serif}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Лотос CRM — техническая архитектура</h1>
+  <p class="sub">Состояние на 24 декабря 2026 · сайт lotos-crm.onrender.com · репозиторий nurduman/lotos (ветка main)</p>
+  <div class="legend">
+    <span><i class="sw" style="border-color:var(--ok);background:var(--okbg)"></i>работает, держать как есть</span>
+    <span><i class="sw" style="border-color:var(--amber);background:var(--amberbg)"></i>требует внимания</span>
+    <span><i class="sw" style="border-color:var(--red);background:var(--redbg)"></i>срочно: блокер перед продажами</span>
+    <span><i class="sw" style="border-color:var(--grey);background:#fff;border-style:dashed"></i>нет, нужно создать</span>
+    <span><b class="num">1</b>&nbsp;номер в таблице «Срочно доработать»</span>
+  </div>
+
+  <svg id="diagram" viewBox="0 0 1330 860" width="1330" height="860" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b63"/></marker>
+      <style>
+        .box{rx:12;stroke-width:2}
+        .ok{fill:#e8f4ec;stroke:#2e7d4f} .am{fill:#fdf3e1;stroke:#a46200} .rd{fill:#fbe9e7;stroke:#b3261e} .bl{fill:#eef3fb;stroke:#2b5fb8} .no{fill:#fff;stroke:#8a958f;stroke-dasharray:7 5}
+        .t{font-size:15px;font-weight:700;fill:#1d2a24} .s{font-size:12px;fill:#3c4a43} .m{font-size:11px;fill:#5b6b63}
+        .ln{stroke:#5b6b63;stroke-width:1.6;fill:none}
+        .lnd{stroke:#5b6b63;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+        .zone{fill:none;stroke-width:2;rx:16}
+        .badge{fill:#b3261e} .bt{font-size:11px;font-weight:700;fill:#fff}
+      </style>
+    </defs>
+
+    <!-- Пользователи -->
+    <text x="20" y="26" class="m" font-weight="700">ПОЛЬЗОВАТЕЛИ</text>
+    <rect x="20" y="36" width="270" height="74" class="box bl"/>
+    <text x="36" y="62" class="t">Директор и менеджер</text>
+    <text x="36" y="82" class="s">компьютер или телефон, браузер</text>
+    <text x="36" y="99" class="m">заказы, клиенты, склад, финансы</text>
+    <rect x="310" y="36" width="250" height="74" class="box bl"/>
+    <text x="326" y="62" class="t">Флорист</text>
+    <text x="326" y="82" class="s">телефон, браузер</text>
+    <text x="326" y="99" class="m">сборка, склад; без цен и телефонов</text>
+    <rect x="580" y="36" width="300" height="74" class="box no"/>
+    <text x="596" y="62" class="t">Клиенты студии</text>
+    <text x="596" y="82" class="s">пишут в WhatsApp, Instagram, Kaspi</text>
+    <text x="596" y="99" class="m">в Лотос напрямую не заходят</text>
+
+    <!-- Край сети -->
+    <rect x="20" y="140" width="860" height="56" class="box ok"/>
+    <text x="36" y="164" class="t">Cloudflare (входит в Render): HTTPS, защита от массированных атак</text>
+    <text x="36" y="184" class="s">при переезде на свой сервер этой защиты не будет — нужна у провайдера или nginx с лимитами</text>
+    <circle cx="862" cy="150" r="11" class="badge"/><text x="858" y="154" class="bt">7</text>
+    <path d="M155 110 V140 M435 110 V140" class="ln" marker-end="url(#ar)"/>
+
+    <!-- Зона Render -->
+    <rect x="12" y="218" width="1000" height="440" class="zone" stroke="#a46200"/>
+    <text x="30" y="242" class="t" fill="#a46200">Render (облако, серверы за пределами Казахстана) · бесплатный тариф</text>
+    <circle cx="992" cy="236" r="11" class="badge"/><text x="988" y="240" class="bt">2</text>
+
+    <!-- Контейнер приложения -->
+    <rect x="30" y="258" width="600" height="300" class="box am"/>
+    <text x="46" y="284" class="t">Веб-сервис: Docker-контейнер</text>
+    <text x="46" y="304" class="s">Python 3.12 · uvicorn (1 процесс) · Starlette 1.11 + FastAPI 0.168</text>
+    <text x="46" y="322" class="s">SQLAlchemy 2.1 + asyncpg · PyJWT · cryptography (AES-GCM для токена Kaspi)</text>
+    <text x="46" y="340" class="m" font-weight="700" fill="#b3261e">free: 512 МБ памяти · 0,1 CPU · засыпает через 15 мин без запросов (будит пинг раз в 5 мин)</text>
+    <circle cx="612" cy="276" r="11" class="badge"/><text x="608" y="280" class="bt">3</text>
+    <rect x="46" y="354" width="270" height="188" class="box ok" style="rx:8"/>
+    <text x="58" y="374" class="s" font-weight="700">Сервер API (~7 тыс. строк)</text>
+    <text x="58" y="393" class="m">• заказы, доска, сборка, вопросы флориста</text>
+    <text x="58" y="410" class="m">• клиенты, получатели, бонусы и скидки</text>
+    <text x="58" y="427" class="m">• склад, приход по накладной</text>
+    <text x="58" y="444" class="m">• финансы: зарплата, налоги, отчёты</text>
+    <text x="58" y="461" class="m">• уведомления, «Что нового»</text>
+    <text x="58" y="478" class="m">• разбор сообщений — правила, без ИИ</text>
+    <text x="58" y="495" class="m">• роли проверяются на сервере</text>
+    <text x="58" y="512" class="m">• ограничитель запросов, лимиты входа</text>
+    <text x="58" y="529" class="m">• демо-студия со сбросом каждую ночь</text>
+    <rect x="330" y="354" width="284" height="96" class="box am" style="rx:8"/>
+    <text x="342" y="374" class="s" font-weight="700">Интерфейс (SPA без сборки)</text>
+    <text x="342" y="393" class="m">vanilla JS (app.js 230 КБ) + CSS</text>
+    <text x="342" y="410" class="m">отдаёт тот же сервер; сжатие gzip</text>
+    <text x="342" y="427" class="m">на каждый запрос, кэш 5 минут</text>
+    <circle cx="598" cy="368" r="11" class="badge"/><text x="594" y="372" class="bt">8</text>
+    <rect x="330" y="460" width="284" height="82" class="box no" style="rx:8"/>
+    <text x="342" y="480" class="s" font-weight="700">Нет: хранилище файлов</text>
+    <text x="342" y="498" class="m">диск контейнера стирается при выкатке —</text>
+    <text x="342" y="515" class="m">для фото букетов нужно хранилище (S3)</text>
+    <circle cx="598" cy="474" r="11" class="badge"/><text x="594" y="478" class="bt">6</text>
+
+    <!-- База -->
+    <rect x="660" y="258" width="336" height="240" class="box rd"/>
+    <text x="676" y="284" class="t">PostgreSQL 16 (Render free)</text>
+    <text x="676" y="306" class="s" font-weight="700" fill="#b3261e">живёт 30 дней с создания, затем</text>
+    <text x="676" y="324" class="s" font-weight="700" fill="#b3261e">14 дней до удаления; копий нет</text>
+    <text x="676" y="346" class="m">256 МБ памяти · 1 ГБ диска</text>
+    <text x="676" y="366" class="m">✓ RLS: каждая студия видит только своё</text>
+    <text x="676" y="384" class="m">✓ роли: crm_owner (миграции), crm_app (работа)</text>
+    <text x="676" y="402" class="m">✓ миграции Alembic 0001–0014 (SQL-файлы)</text>
+    <text x="676" y="420" class="m">✓ таймаут запроса 8 с</text>
+    <text x="676" y="438" class="m">персональные данные клиентов: имена,</text>
+    <text x="676" y="456" class="m">телефоны, адреса → закон РК: хранить в РК</text>
+    <circle cx="978" cy="276" r="11" class="badge"/><text x="974" y="280" class="bt">1</text>
+    <path d="M630 400 H660" class="ln" marker-end="url(#ar)"/>
+    
+
+    <rect x="660" y="512" width="336" height="64" class="box no"/>
+    <text x="676" y="536" class="s" font-weight="700">Нет: резервные копии базы</text>
+    <text x="676" y="556" class="m">ежедневно, в хранилище в РК, проверка восстановления</text>
+    <circle cx="978" cy="526" r="11" class="badge"/><text x="974" y="530" class="bt">1</text>
+
+    <rect x="30" y="574" width="600" height="68" class="box no"/>
+    <text x="46" y="598" class="s" font-weight="700">Нет: мониторинг и тревоги</text>
+    <text x="46" y="618" class="m">никто не узнает, что сайт лежит или отвечает ошибками; нет журнала входов</text>
+    <circle cx="612" cy="588" r="11" class="badge"/><text x="608" y="592" class="bt">5</text>
+    <rect x="660" y="590" width="336" height="52" class="box no"/>
+    <text x="676" y="612" class="s" font-weight="700">Нет: отдельное демо</text>
+    <text x="676" y="630" class="m">публичное демо в одной базе с рабочими студиями</text>
+    <circle cx="978" cy="604" r="11" class="badge"/><text x="974" y="608" class="bt">4</text>
+    <path d="M435 196 V258" class="ln" marker-end="url(#ar)"/>
+
+    <!-- Внешние сервисы -->
+    <text x="1040" y="26" class="m" font-weight="700">ВНЕШНИЕ СЕРВИСЫ</text>
+    <rect x="1040" y="36" width="276" height="74" class="box ok"/>
+    <text x="1056" y="62" class="t">2ГИС Catalog API</text>
+    <text x="1056" y="82" class="s">подсказки адреса, платный ключ</text>
+    <text x="1056" y="99" class="m">потолок 3000 в сутки; при сбое — вручную</text>
+    <rect x="1040" y="126" width="276" height="74" class="box ok"/>
+    <text x="1056" y="152" class="t">Kaspi Магазин API</text>
+    <text x="1056" y="172" class="s">загрузка заказов, токен студии</text>
+    <text x="1056" y="189" class="m">хранится зашифрованным</text>
+    <rect x="1040" y="216" width="276" height="62" class="box ok"/>
+    <text x="1056" y="242" class="t">WhatsApp (wa.me)</text>
+    <text x="1056" y="262" class="s">ссылка с готовым текстом клиенту</text>
+    <rect x="1040" y="294" width="276" height="90" class="box no"/>
+    <text x="1056" y="320" class="t">Нет пока</text>
+    <text x="1056" y="340" class="s">WhatsApp/Instagram API (Meta),</text>
+    <text x="1056" y="358" class="s">онлайн-оплата подписки, почта</text>
+    <text x="1056" y="376" class="m">(письма: подтверждение, сброс пароля)</text>
+    <path d="M1012 262 C 1026 262, 1024 73, 1040 73" class="lnd" marker-end="url(#ar)"/>
+    <path d="M1012 290 C 1028 290, 1026 163, 1040 163" class="lnd" marker-end="url(#ar)"/><text x="1016" y="320" class="m">из</text><text x="1016" y="334" class="m">API</text>
+    <text x="1040" y="420" class="m" font-weight="700">ИИ</text>
+    <rect x="1040" y="430" width="276" height="74" class="box ok"/>
+    <text x="1056" y="456" class="t">ИИ не используется</text>
+    <text x="1056" y="476" class="s">токены не тратятся; сбой ИИ</text>
+    <text x="1056" y="493" class="m">не влияет на работу студий</text>
+
+    <!-- Разработка и выкатка -->
+    <text x="20" y="690" class="m" font-weight="700">РАЗРАБОТКА И ВЫКАТКА</text>
+    <rect x="20" y="700" width="230" height="140" class="box ok"/>
+    <text x="36" y="726" class="t">GitHub</text>
+    <text x="36" y="746" class="s">репозиторий nurduman/lotos</text>
+    <text x="36" y="764" class="m">ветка → PR → проверка → main</text>
+    <text x="36" y="782" class="m">Dependabot: обновления</text>
+    <text x="36" y="800" class="m">зависимостей, хеши закреплены</text>
+    <rect x="280" y="700" width="420" height="140" class="box ok"/>
+    <text x="296" y="726" class="t">GitHub Actions — CI</text>
+    <text x="296" y="746" class="s">тесты сервера: 149 × 2 драйвера базы</text>
+    <text x="296" y="764" class="s">13 сценариев в браузере (Chrome, Playwright)</text>
+    <text x="296" y="782" class="s">сборка Docker-образа</text>
+    <text x="296" y="800" class="m">пинг сайта раз в 5 минут, чтобы не засыпал</text>
+    <text x="296" y="818" class="m">(не тревога: о падении никто не узнает)</text>
+    <rect x="730" y="700" width="280" height="140" class="box am"/>
+    <text x="746" y="726" class="t">Автовыкатка</text>
+    <text x="746" y="746" class="s">слияние в main → Render</text>
+    <text x="746" y="764" class="s">собирает и запускает образ,</text>
+    <text x="746" y="782" class="s">применяет миграции</text>
+    <text x="746" y="800" class="m">откат — повторная выкатка прошлой</text>
+    <text x="746" y="818" class="m">версии; данные не откатываются</text>
+    <path d="M250 770 H280 M700 770 H730" class="ln" marker-end="url(#ar)"/>
+    <path d="M870 700 V658" class="ln" marker-end="url(#ar)"/>
+    <rect x="1040" y="700" width="276" height="140" class="box rd"/>
+    <text x="1056" y="726" class="t">Закон РК о перс. данных</text>
+    <text x="1056" y="746" class="s">ст. 12 Закона № 94-V: база с</text>
+    <text x="1056" y="764" class="s">персональными данными граждан</text>
+    <text x="1056" y="782" class="s">РК — на территории РК</text>
+    <text x="1056" y="804" class="m">сейчас данные за рубежом;</text>
+    <text x="1056" y="822" class="m">нужна проверка юристом</text>
+    <circle cx="1298" cy="714" r="11" class="badge"/><text x="1294" y="718" class="bt">2</text>
+  </svg>
+
+  <h2>Срочно доработать</h2>
+  <table>
+    <tr><th>#</th><th>Что</th><th>Почему</th><th>Что сделать</th><th>Срок / объём</th></tr>
+    <tr><td><b class="num">1</b></td><td><span class="tag t-red">блокер</span> База: срок жизни и нет копий</td><td>Бесплатная база Render перестаёт работать через 30 дней после создания и удаляется ещё через 14; резервных копий нет</td><td>Сейчас: узнать дату создания в панели Render, сделать ручную копию. Дальше: платная база или переезд + ежедневные копии с проверкой восстановления</td><td>до даты истечения; 1–2 дня</td></tr>
+    <tr><td><b class="num">2</b></td><td><span class="tag t-red">блокер</span> Данные за рубежом</td><td>Закон РК требует хранить базу с персональными данными граждан РК в Казахстане; клиенты-студии спросят «где сервер»</td><td>Переезд на хостинг в РК (PS.KZ, Hoster.kz и др.), копии тоже в РК; проверка юристом, оферта и политика конфиденциальности</td><td>3–5 дней работы</td></tr>
+    <tr><td><b class="num">3</b></td><td><span class="tag t-amber">важно</span> Мощность и сон сервера</td><td>0,1 CPU и 512 МБ; после 15 минут тишины сервер засыпает, первое открытие — до минуты. Хватает для демо, мало для работы студий</td><td>Сервер 2 vCPU / 4 ГБ (в РК) или Render Starter 0,5 CPU / 512 МБ</td><td>вместе с переездом</td></tr>
+    <tr><td><b class="num">4</b></td><td><span class="tag t-amber">важно</span> Демо в одной базе с рабочими студиями</td><td>Публичное демо без пароля — лишний риск для данных платящих студий</td><td>Отдельная база или отдельный сервис для демо</td><td>1 день</td></tr>
+    <tr><td><b class="num">5</b></td><td><span class="tag t-amber">важно</span> Мониторинг и журнал входов</td><td>О падении или волне ошибок никто не узнает; не видно, кто входил</td><td>Внешняя проверка доступности с уведомлением, журнал входов и отказов</td><td>1–2 дня</td></tr>
+    <tr><td><b class="num">6</b></td><td><span class="tag t-grey">для фото</span> Хранилище файлов</td><td>Для фото букетов; диск контейнера временный</td><td>Объектное хранилище S3 в РК (есть у PS.KZ)</td><td>с задачей «фото»</td></tr>
+    <tr><td><b class="num">7</b></td><td><span class="tag t-grey">при переезде</span> Защита от DDoS</td><td>Сейчас её даёт Cloudflare внутри Render</td><td>Защита у провайдера в РК; nginx: размер запроса, лимиты, таймауты</td><td>с переездом</td></tr>
+    <tr><td><b class="num">8</b></td><td><span class="tag t-grey">улучшение</span> Статика</td><td>app.js сжимается на каждый запрос — лишняя нагрузка</td><td>Сжать один раз, кэш на год, отдавать через nginx</td><td>0,5 дня</td></tr>
+  </table>
+
+  <div class="pb"></div>
+  <h2>Технологии</h2>
+  <table>
+    <tr><th>Слой</th><th>Технология</th><th>Зачем так</th><th>Оценка</th></tr>
+    <tr><td>Интерфейс</td><td>HTML + CSS + JavaScript без фреймворка и сборки; один файл приложения, маршруты по # в адресе</td><td>Быстро грузится на телефоне, нечего «собирать», легко хостить где угодно</td><td><span class="tag t-ok">держать</span> при росте команды — разбить на модули</td></tr>
+    <tr><td>Сервер</td><td>Python 3.12, Starlette + FastAPI, uvicorn</td><td>Простой, асинхронный, популярный стек; легко найти разработчика</td><td><span class="tag t-ok">держать</span></td></tr>
+    <tr><td>Доступ к базе</td><td>SQLAlchemy + asyncpg, запросы на SQL; JSON собирает сама база</td><td>Быстрые ответы, полный контроль запросов</td><td><span class="tag t-ok">держать</span></td></tr>
+    <tr><td>База</td><td>PostgreSQL 16, RLS по студиям, две роли, миграции Alembic</td><td>Изоляция студий на уровне базы — чужие данные не утекут даже при ошибке в коде</td><td><span class="tag t-red">тариф и место</span> сменить</td></tr>
+    <tr><td>Вход</td><td>JWT на 14 дней, пароли scrypt, лимиты попыток в базе</td><td>Надёжно и без внешних сервисов</td><td><span class="tag t-amber">добавить</span> 2FA директору, отзыв сессий</td></tr>
+    <tr><td>Защита от перегрузки</td><td>Ограничитель запросов, предел размера запроса, таймауты, потолок 2ГИС</td><td>Один скрипт не положит сервер</td><td><span class="tag t-ok">сделано</span></td></tr>
+    <tr><td>Упаковка</td><td>Docker-образ; настройки через переменные окружения</td><td>Переносится на любой сервер без переделки кода</td><td><span class="tag t-ok">держать</span></td></tr>
+    <tr><td>Хостинг</td><td>Render, бесплатный тариф</td><td>Удобно для демо и тестов</td><td><span class="tag t-red">сменить</span> перед продажами</td></tr>
+    <tr><td>Проверки</td><td>pytest (149 тестов × 2 драйвера), 13 сценариев в браузере, CI на каждый PR</td><td>Выкатка без поломок</td><td><span class="tag t-ok">держать</span></td></tr>
+    <tr><td>Внешние</td><td>2ГИС, Kaspi, ссылки WhatsApp</td><td>Адреса, заказы с Kaspi, связь с клиентом</td><td><span class="tag t-ok">работает</span> со сбоями — без поломки формы</td></tr>
+  </table>
+
+  <h2>Сколько нужно мощности</h2>
+  <div class="grid2">
+    <div>
+      <table>
+        <tr><th>Показатель</th><th>Значение</th></tr>
+        <tr><td>Обычная нагрузка от одного открытого экрана</td><td>≈ 0,13 запроса/с (доска раз в 10 с, колокольчик раз в 30 с)</td></tr>
+        <tr><td>20 студий × 3 сотрудника = 60 экранов</td><td>≈ 8 запросов/с; на стенде — 20 мс на ответ</td></tr>
+        <tr><td>Данные одной студии</td><td>≈ 5–15 МБ в год (заказы, история, склад; оценка)</td></tr>
+        <tr><td>50 студий за год</td><td>≈ 0,5 ГБ базы + копии</td></tr>
+        <tr><td>Пиковые дни (8 Марта, 14 Февраля)</td><td>заказов в 5–10 раз больше — закладывать запас по процессору ×3</td></tr>
+      </table>
+      <p class="note">Замеры — на локальном стенде (docs/audit/PERFORMANCE_AUDIT.md, RESILIENCE_AUDIT.md); объём данных — оценка.</p>
+    </div>
+    <div>
+      <table>
+        <tr><th>Размер</th><th>Хватит на</th></tr>
+        <tr><td>Render free (0,1 CPU, 512 МБ)</td><td>демо и тесты; студиям — нет (сон, нет копий)</td></tr>
+        <tr><td>1 сервер 2 vCPU / 4 ГБ: приложение + база + nginx</td><td>первые 30–50 студий (оценка) с запасом на пиковые дни</td></tr>
+        <tr><td>2 сервера: приложение 2/2 + база 2/4</td><td>50–150 студий (оценка); база отдельно — проще копии и обновления</td></tr>
+        <tr><td>Дальше</td><td>несколько процессов приложения, реплика базы, CDN для статики</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <h2>Переезд с Render: насколько легко</h2>
+  <p><b>Легко: 3–5 рабочих дней, простой сайта 15–30 минут.</b> Приложение уже упаковано в Docker, база — обычный PostgreSQL, все настройки в переменных окружения. Привязка к Render только в <code>render.yaml</code>, пинге «не засыпать» и заголовке IP клиента.</p>
+  <table>
+    <tr><th>Шаг</th><th>Что</th><th>Время</th></tr>
+    <tr><td>1</td><td>Арендовать сервер в РК (2 vCPU / 4 ГБ / 50+ ГБ NVMe), Ubuntu, Docker, файрвол, доступ по ключу</td><td>0,5 дня</td></tr>
+    <tr><td>2</td><td>PostgreSQL 16 на сервере (или управляемая база провайдера), роли, настройки памяти</td><td>0,5 дня</td></tr>
+    <tr><td>3</td><td>nginx + HTTPS (Let's Encrypt): предел размера запроса, лимиты, сжатие статики; заголовок IP клиента от nginx</td><td>0,5 дня</td></tr>
+    <tr><td>4</td><td>Выкатка из GitHub Actions по SSH: тот же образ, миграции, проверка /api/health</td><td>0,5–1 день</td></tr>
+    <tr><td>5</td><td>Копии: ежедневно pg_dump → объектное хранилище в РК, хранить 30 дней, шифровать; проверить восстановление</td><td>0,5–1 день</td></tr>
+    <tr><td>6</td><td>Мониторинг доступности и уведомления; журналы</td><td>0,5 дня</td></tr>
+    <tr><td>7</td><td>Перенос данных: остановить запись → pg_dump на Render → восстановить в РК → переключить домен</td><td>1–2 часа, простой 15–30 мин</td></tr>
+    <tr><td>8</td><td>Демо — отдельной базой на том же сервере</td><td>0,5 дня</td></tr>
+  </table>
+
+  <h2>Стоимость в месяц (ориентиры)</h2>
+  <table>
+    <tr><th>Вариант</th><th>Состав</th><th>Цена</th><th>Закон РК</th></tr>
+    <tr><td>A. Остаться на Render, платно</td><td>Starter (0,5 CPU, 512 МБ) $7 + база Basic-256mb $6</td><td>≈ $13 ≈ 6–7 тыс. ₸</td><td><span class="tag t-red">нет</span> данные за рубежом</td></tr>
+    <tr><td>B. Один сервер в РК</td><td>VPS 2 vCPU / 4 ГБ (PS.KZ ≈ 7 600–11 100 ₸) + хранилище копий (≈ 10 ГБ × 6–10 ₸)</td><td>≈ 8–12 тыс. ₸</td><td><span class="tag t-ok">да</span></td></tr>
+    <tr><td>C. Два сервера в РК</td><td>приложение 2/2 (Hoster.kz ≈ 6 200 ₸) + база 2/4 (≈ 7 600–11 100 ₸) + копии</td><td>≈ 15–20 тыс. ₸</td><td><span class="tag t-ok">да</span></td></tr>
+  </table>
+  <p class="note">Цены — из открытых источников, не официальных прайсов: Render — <a href="https://actualdatabase.com/render-free-vs-starter-pricing/">actualdatabase.com</a>, <a href="https://www.budgetforge.dev/tools/render-pricing-2026">budgetforge.dev</a>, <a href="https://render.com/changelog/free-postgresql-instances-now-expire-after-30-days-previously-90">render.com</a>; PS.KZ — <a href="https://hosters.ru/kazakhskyi-vps.html">hosters.ru</a>, <a href="https://www.clex.kz/articles/vps-v-kazahstane-sravnenie-serverov-i-tarifov-2026-goda">clex.kz</a>; Hoster.kz — <a href="https://www.whtop.com/plans/hoster.kz/155166">whtop.com</a>. Курс доллара — около 500 ₸ (проверить). Перед покупкой запросить актуальные цены у провайдеров.</p>
+
+  <h2>Первые клиенты: что и когда</h2>
+  <table>
+    <tr><th>Неделя</th><th>Что</th><th>Итог</th></tr>
+    <tr><td>Сейчас</td><td>Дата создания базы Render; ручная копия</td><td>демо не пропадёт</td></tr>
+    <tr><td>1</td><td>Переезд в РК (вариант B), копии, мониторинг, отдельное демо</td><td>можно пускать первые студии</td></tr>
+    <tr><td>2</td><td>Оферта и политика конфиденциальности (юрист), страница «Безопасность», регистрация студии без моего участия</td><td>можно брать оплату</td></tr>
+    <tr><td>3–4</td><td>3–5 пилотных студий бесплатно или со скидкой; разбор их замечаний</td><td>отзывы и кейсы для продаж</td></tr>
+  </table>
+  <p class="note">Подробнее: docs/research/SECURITY_ANALYSIS.md, docs/audit/RESILIENCE_AUDIT.md.</p>
+</div>
+</body>
+</html>
