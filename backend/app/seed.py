@@ -39,7 +39,13 @@ async def _order(s, tid, mgr, flor, *, day, time, name, phone, addr, items, chan
     assert not err, err
     cid = await repo.upsert_client(s, tid, clean["name"], clean["phone"])
     clean["recipient_id"] = await repo.upsert_recipient(s, tid, cid, clean.get("recipient_name", ""), clean.get("recipient_phone", ""))
+    # поступление по заказу датируем днём приёма заказа, как и события (иначе вся история демо — «сегодня» в кассе)
+    pay_at = min(datetime.combine(day - timedelta(days=1), datetime.min.time(), timezone(timedelta(hours=5))).replace(hour=18),
+                 datetime.now(timezone.utc))
+    await s.run("SELECT set_config('app.pay_at', :at, true), set_config('app.user_id', :u, true), set_config('app.user_name', :n, true)",
+                {"at": pay_at.isoformat(), "u": mgr["id"], "n": mgr["name"]})
     oid = await repo.insert_order(s, tid, mgr, clean, cid)
+    await s.run("SELECT set_config('app.pay_at', '', true)")
     await _event(s, tid, oid, mgr, "created", f"Заказ создан ({channel})", day, "18:00", rev=1)
     rev = 1
     for old_field, was, now in (edits or []):
@@ -215,4 +221,6 @@ async def ensure_demo(s, settings: Settings, today: date) -> str:
     await ensure_director(s, tid, today)
     # демо-история уже «прочитана»: в уведомлениях новым будет только то, что сделают тестировщики
     await s.run("UPDATE users SET notif_seen_at = now()")
+    # касса демо: за прошлые дни чеки выбиты, сегодняшние ещё нужно отметить
+    await s.run("UPDATE payments SET receipt = 'выбит', receipt_at = at WHERE amount > 0 AND at < date_trunc('day', now() AT TIME ZONE '+05') AT TIME ZONE '+05'")
     return tid

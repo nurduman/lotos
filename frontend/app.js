@@ -9,7 +9,7 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
@@ -198,10 +198,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 /* ---------- каркас ---------- */
 const NAV = {
-  manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
+  manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['cash', 'Касса', 'coins'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
   florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
   director: [['-', 'Финансы'], ['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['fixed', 'Постоянные расходы', 'repeat'], ['taxes', 'Налоги', 'percent'], ['reports', 'Отчёты', 'report'],
-    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
+    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['cash', 'Касса', 'coins'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
 };
 const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
   director: [['fin', 'Обзор', 'chart'], ['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['money', 'Деньги', 'wallet'], ['more', 'Ещё', 'more']] };
@@ -1526,6 +1526,45 @@ pages.notify = async (_, my) => {
   S.pollFn = () => load(false); startPoll(S.pollFn, 15000);
 };
 
+/* ---------- касса: поступления за день, отметка о чеке, сверка с отчётом кассы студии ---------- */
+const addDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+pages.cash = async (_, my) => {
+  const day = S.cashDay && S.cashDay <= S.today ? S.cashDay : S.today;
+  const r = await api('GET', '/cash?day=' + day); if (stale(my)) return;
+  const time = at => new Date(at).toLocaleTimeString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+  const methods = [...new Set([...r.methods, ...Object.keys(r.totals)])];
+  const cl = r.closing?.sums || {};
+  const off = r.closing && Object.values(r.diff).some(Boolean);
+  const rcpt = p => p.amount < 0 ? '<span class="muted small">исправление</span>' : p.legacy ? '<span class="muted small">до учёта кассы</span>'
+    : p.receipt ? `<button class="chip on" data-rc="${p.id}" data-v="1" title="Снять отметку">✓ ${esc(p.receipt === 'выбит' ? 'Чек выбит' : p.receipt)}</button>`
+    : `<button class="btn sm" data-rc="${p.id}" data-v="">Чек выбит</button>`;
+  const diffCell = m => { if (!r.closing || !(m in r.diff)) return '<td class="muted">—</td>'; const d = r.diff[m]; return `<td class="${d ? 'neg' : 'pos'}"><b>${d ? signMoney(d) : 'сходится'}</b></td>`; };
+  view().innerHTML = pageHead('Касса', 'Деньги по заказам за день. Чек выбивает ваша касса — здесь отмечаете, что он выбит, и сверяете день с отчётом кассы.') +
+    `<div class="row wrap" style="gap:10px;margin-bottom:14px">${monthNav(fmtDay(day), mv => { S.cashDay = addDay(day, mv) > S.today ? S.today : addDay(day, mv); route(); })}${day !== S.today ? '<button class="btn ghost sm" id="c-today">Сегодня</button>' : ''}</div>` +
+    `<div class="kpis small3">${kpi('Получено за день', money(r.total))}${kpi('Без отметки о чеке', r.no_receipt ? money(r.no_receipt_sum) : 'нет', r.no_receipt ? `${r.no_receipt} опл.` : '', r.no_receipt ? 'is-due' : '')}${kpi('Сверка с кассой', r.closing ? (off ? 'расхождение' : 'сходится') : 'не сделана', '', off ? 'is-due' : '')}</div>` +
+    `<section class="card"><h2>Сверка с отчётом кассы</h2><p class="muted small" style="margin-bottom:10px">Внесите суммы из Z-отчёта кассы или выписки Kaspi по способам оплаты. Пустое поле не сверяется.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Способ</th><th>По заказам</th><th>В отчёте кассы, ₸</th><th>Разница</th></tr></thead><tbody>
+      ${methods.map(m => `<tr><td>${esc(m)}</td><td>${money(r.totals[m] || 0)}</td><td><input class="c-sum" data-m="${esc(m)}" type="number" min="0" step="100" inputmode="numeric" value="${cl[m] ?? ''}" aria-label="${esc(m)}: сумма в отчёте кассы" ${r.methods.includes(m) ? '' : 'disabled'}></td>${diffCell(m)}</tr>`).join('')}
+      </tbody></table></div>
+      <div class="row wrap" style="gap:10px;margin-top:12px"><input id="c-note" type="text" maxlength="300" placeholder="Комментарий, например «Z-отчёт №12»" aria-label="Комментарий к сверке" value="${esc(r.closing?.note || '')}" style="flex:1;min-width:200px"><button class="btn primary" id="c-save">${r.closing ? 'Обновить сверку' : 'Сохранить сверку'}</button></div>
+      ${r.closing ? `<p class="muted small" style="margin-top:8px">Сверку сохранил(а) ${esc(r.closing.actor_name)} · ${fmtWhen(r.closing.at)}</p>` : ''}</section>` +
+    `<section class="card"><h2>Поступления</h2>${r.items.length ? `<div class="tbl-wrap"><table class="tbl c-pays"><thead><tr><th>Время</th><th>Заказ</th><th>Сумма</th><th>Способ</th><th>Принял</th><th>Чек</th></tr></thead><tbody>
+      ${r.items.map(p => `<tr><td>${time(p.at)}</td><td><a href="#order/${p.order_id}">№${p.number}</a> <span class="muted small">${esc(p.customer_name)}</span></td><td class="${p.amount < 0 ? 'neg' : ''}"><b>${signMoney(p.amount)}</b></td><td>${esc(p.method || 'не указан')}</td><td class="small">${esc(p.actor_name || (p.legacy ? '—' : 'Kaspi'))}</td><td>${rcpt(p)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty"><b>За этот день оплат нет</b><p class="muted">Поступление появляется само, когда в заказе меняется «Внесено»: при создании, кнопкой «Принять оплату» или из Kaspi.</p></div>`}</section>`;
+  if ($('#c-today')) $('#c-today').onclick = () => { S.cashDay = S.today; route(); };
+  $$('[data-rc]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('PATCH', '/payments/' + b.dataset.rc, { receipt: b.dataset.v ? '' : 'выбит' }); route(); } catch (e) { b.disabled = false; toast(errMsg(e), 'bad'); }
+  });
+  $('#c-save').onclick = async () => {
+    const sums = {}; let bad = false;
+    $$('.c-sum').forEach(i => { if (i.disabled || i.value === '') return; const v = Number(i.value); if (!Number.isInteger(v) || v < 0) bad = true; else sums[i.dataset.m] = v; });
+    if (bad) return toast('Суммы — целые числа в тенге, не меньше нуля', 'bad');
+    const b = $('#c-save'); b.disabled = true;
+    try { await api('PUT', '/cash/closing', { day, sums, note: $('#c-note').value.trim() }); toast('Сверка сохранена'); route(); } catch (e) { b.disabled = false; toast(errMsg(e), 'bad'); }
+  };
+};
+
 /* ---------- журнал, команда, «ещё» ---------- */
 pages.log = async (_, my) => {
   const r = await api('GET', '/events'); if (stale(my)) return;
@@ -1538,6 +1577,7 @@ const RIGHTS = [
   ['Собирать букеты: очередь «К сборке», «Букет собран», вопрос менеджеру', 'опция', 'опция', 1],
   ['Склад: смотреть остатки и списывать', 1, 1, 1],
   ['Склад: приход, новые позиции, цены', 1, 1, 0],
+  ['Касса: поступления за день, отметка о чеке, сверка с кассой', 1, 1, 0],
   ['Клиенты и журнал заказов', 1, 1, 0],
   ['Команда: добавлять, отключать, менять роли', 1, 1, 0],
   ['Назначать и менять директора', 0, 1, 0],

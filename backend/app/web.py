@@ -22,6 +22,7 @@ from . import handlers_addr  # noqa: F401 — регистрирует марш�
 from . import handlers_profiles  # noqa: F401 — регистрирует маршруты профилей клиентов
 from . import handlers_loyalty  # noqa: F401 — скидки и бонусы
 from . import handlers_notify  # noqa: F401 — уведомления и «Что нового»
+from . import handlers_cash  # noqa: F401 — касса: поступления и сверка
 from .handlers import ROUTES, Ctx
 from .ratelimit import Limiter, cost
 from .security import read_token
@@ -110,6 +111,9 @@ def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
                     if r.roles and not set(u["roles"]) & set(r.roles):
                         return _err(403, "forbidden", "Это действие недоступно для вашей роли")
                     user = u
+                    if request.method != "GET":  # кто принял оплату — для записи поступления (sql/015_cash.sql)
+                        await s.run("SELECT set_config('app.user_id', :u, true), set_config('app.user_name', :n, true)",
+                                    {"u": u["id"], "n": u["name"]})
                 ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip, db=db)
                 res = await r.fn(ctx)
             status, data = res if isinstance(res, tuple) else (200, res)
