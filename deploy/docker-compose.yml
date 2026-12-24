@@ -1,0 +1,119 @@
+# Лотос на своём сервере (VPS в Казахстане): приложение, PostgreSQL 16, HTTPS и резервные копии.
+# Запуск и переезд — deploy/README.md. Все секреты — в deploy/.env (образец — .env.example), в репозиторий не попадает.
+name: lotos
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: crm
+      POSTGRES_USER: crm_owner
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?задайте DB_OWNER_PASSWORD в .env}
+      TZ: Asia/Almaty
+    # настройки под сервер 2 vCPU / 4 ГБ; база слушает только внутреннюю сеть Docker, наружу не открыта
+    command: >
+      postgres -c shared_buffers=768MB -c effective_cache_size=2GB -c work_mem=8MB
+      -c maintenance_work_mem=128MB -c max_connections=60 -c log_min_duration_statement=1000
+    shm_size: 256mb
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm_owner -d crm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    image: lotos-app:${APP_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MIGRATE_DATABASE_URL: postgresql://crm_owner:${DB_OWNER_PASSWORD}@db:5432/crm
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?задайте APP_DB_PASSWORD в .env}
+      JWT_SECRET: ${JWT_SECRET:?задайте JWT_SECRET в .env}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      DGIS_API_KEY: ${DGIS_API_KEY:-}
+      DGIS_DAILY_BUDGET: ${DGIS_DAILY_BUDGET:-3000}
+      # адрес клиента берём только из заголовка, который выставляет наш Caddy (клиент его подделать не может)
+      CLIENT_IP_HEADER: x-real-ip
+      PHOTO_DIR: /data/photos
+    volumes:
+      - photos:/data/photos
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?задайте DOMAIN в .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # копия базы каждую ночь + проверка, что копия восстанавливается
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["bash", "/scripts/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: crm_owner
+      PGPASSWORD: ${DB_OWNER_PASSWORD}
+      PGDATABASE: crm
+      TZ: Asia/Almaty
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backup:/scripts:ro
+      - backups:/backups
+      - photos:/photos:ro
+
+  # копии — в объектное хранилище в РК, зашифрованными (необязательно, но очень желательно)
+  offsite:
+    image: rclone/rclone:1
+    restart: unless-stopped
+    entrypoint: ["sh", "/scripts/offsite.sh"]
+    environment:
+      OFFSITE_TYPE: ${OFFSITE_TYPE:-}
+      OFFSITE_ENDPOINT: ${OFFSITE_ENDPOINT:-}
+      OFFSITE_BUCKET: ${OFFSITE_BUCKET:-}
+      OFFSITE_ACCESS_KEY: ${OFFSITE_ACCESS_KEY:-}
+      OFFSITE_SECRET_KEY: ${OFFSITE_SECRET_KEY:-}
+      OFFSITE_REGION: ${OFFSITE_REGION:-}
+      OFFSITE_KEEP_DAYS: ${OFFSITE_KEEP_DAYS:-30}
+      BACKUP_PASSPHRASE: ${BACKUP_PASSPHRASE:-}
+      HEALTHCHECK_URL: ${HEALTHCHECK_URL:-}
+    volumes:
+      - ./backup:/scripts:ro
+      - backups:/backups:ro
+      - photos:/photos:ro
+
+volumes:
+  dbdata:
+  backups:
+  photos:
+  caddy_data:
+  caddy_config:

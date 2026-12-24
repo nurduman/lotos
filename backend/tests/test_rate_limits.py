@@ -191,7 +191,7 @@ def test_statement_timeout_on_production_driver(fresh_db):
         db = SaDatabase(f"postgresql+asyncpg://crm_app:x@/crm_test?host={PGENV['PGHOST']}&port={PGENV['PGPORT']}")
         try:
             async with db.session(None) as s:
-                assert (await s.one("SELECT current_setting('statement_timeout') AS t"))["t"] == "8s"
+                assert (await s.one("SELECT current_setting('statement_timeout') AS t"))["t"] == "5s"
             t = time.perf_counter()
             with pytest.raises(DbUnavailable):
                 async with db.session(None) as s:
