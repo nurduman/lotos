@@ -1055,8 +1055,9 @@ pages.order = async (id, my) => {
         <div class="card osect" id="payment"><div class="row between wrap"><h2 style="margin:0"><span class="sn" aria-hidden="true">5</span>Оплата</h2>${payBadge(o)}</div>
           <dl class="kv" style="margin-top:12px">${o.bonus_used ? kv('Цена букета', money(o.price + o.bonus_used)) + kv('Оплачено бонусами', `−${money(o.bonus_used)}`) : ''}${kv(o.bonus_used ? 'К оплате деньгами' : 'Сумма заказа', money(o.price))}${kv('Внесено', legacy ? 'Предоплата, сумма не указана' : `${money(o.paid)}${o.paid && o.pay_method ? ' · ' + esc(o.pay_method) : ''}`)}${o.pay !== 'Оплачено' ? kv('Осталось получить', legacy ? 'уточните у заказчика' : `<b>${money(Math.max(0, o.price - o.paid))}</b>`) : ''}${o.bonus_accrued ? kv('Начислено бонусов', `+${pts(o.bonus_accrued)}`) : ''}</dl>
           ${canPay ? `<button class="btn ${o.status === 'done' ? 'pri' : ''}" data-act="pay" style="margin-top:12px">Отметить оплату</button>` : ''}</div>
-        ${o.status !== 'cancelled' ? contactCard(o) : ''}</div>
+        ${o.status !== 'cancelled' ? contactCard(o) : ''}${S.cfg?.photos && o.status !== 'cancelled' ? '<div id="photos-slot"></div>' : ''}</div>
         <div class="card"><h2>История изменений</h2>${timeline(d.events)}</div></div>`;
+    mountPhotos(o, false);
     view().onclick = e => {
       const q = e.target.closest('[data-quick]'); if (q) { $('#ans').value = q.dataset.quick; $('#ans').focus(); return; }
       const j = e.target.closest('[data-jump]'); if (j) { const t = $('#' + j.dataset.jump); t?.scrollIntoView({ behavior: 'smooth', block: 'start' }); t?.classList.add('flash'); setTimeout(() => t?.classList.remove('flash'), 1200); return; }
@@ -1209,11 +1210,13 @@ pages.work = async (id, my) => {
       <div class="card" style="margin:14px 0">${o.lines?.length ? `<div style="margin-bottom:14px"><div class="muted small">Цветы и материалы</div><ul class="lines-list big">${o.lines.map(x => `<li><span>${esc(x.name)}</span><b>${x.qty} ${esc(x.unit)}</b></li>`).join('')}</ul></div>` : ''}${kv(o.lines?.length ? 'Описание' : 'Состав', o.items, !o.lines?.length)}${kv('Кому букет', o.recipient_name || o.name)}${kv('Упаковка', o.pack || 'Без упаковки')}${o.card ? `<div class="muted small">Текст открытки</div><div class="card-text" style="margin-bottom:14px">${esc(o.card)}</div>` : ''}${kv('Комментарий', o.comment)}
         ${edits.length && !unread ? `<details><summary class="muted small">История изменений (${edits.length})</summary>${timeline(edits)}</details>` : ''}
         ${!ready ? '<button class="btn" id="ask" style="margin-top:6px">Вопрос менеджеру</button>' : ''}</div>
+      ${S.cfg?.photos ? '<div id="photos-slot"></div>' : ''}
       ${ready ? `<div class="alert good"><b>Букет собран</b>Менеджер передаст его в доставку.</div><a class="btn big" href="#assembly">К списку</a>`
         : `<h2 style="margin:18px 0 10px">Проверка перед отправкой</h2>${d.order.checks.map((c, i) => `<label class="chk ${ticks[i] ? 'on' : ''} ${unread ? 'off' : ''}"><input type="checkbox" data-i="${i}" ${ticks[i] ? 'checked' : ''} ${unread ? 'disabled' : ''}><span>${c}</span></label>`).join('')}
         <div class="sticky-cta"><button class="btn pri big" id="done" ${unread || !all ? 'disabled' : ''}>Букет собран</button>
         ${unread ? '<p class="small muted" style="margin-top:6px;text-align:center">Сначала нажмите «Прочитал(а)»</p>' : !all ? `<p class="small muted" style="margin-top:6px;text-align:center">Отмечено ${ticks.filter(Boolean).length} из ${ticks.length}</p>` : ''}</div>`}</div>`;
     $$('[data-i]').forEach(c => c.onchange = () => { ticks[+c.dataset.i] = c.checked; draw(); });
+    mountPhotos(o, true);
     $('#ack')?.addEventListener('click', async e => {
       busy(e.currentTarget, true, 'Подтверждаем…'); S.busy = true;
       try { await api('POST', `/orders/${id}/ack`, { rev: o.sent_rev }); lastJson = ''; await load(); } catch (x) { toast(errMsg(x), 'bad'); lastJson = ''; load().catch(() => {}); } finally { S.busy = false; }
@@ -1525,6 +1528,79 @@ pages.notify = async (_, my) => {
   await load(true);
   S.pollFn = () => load(false); startPoll(S.pollFn, 15000);
 };
+
+/* ---------- фото готового букета: флорист снимает, менеджер отправляет клиенту ---------- */
+const PH = { urls: new Map(), lists: new Map() };  // кэш: фото → адрес в памяти браузера; заказ → список фото
+async function photoBlob(pid) {
+  const r = await fetch('/api/photos/' + pid, { headers: { Authorization: 'Bearer ' + S.token } });
+  if (!r.ok) throw new ApiErr(r.status, { message: 'Фото не загрузилось' });
+  return r.blob();
+}
+async function photoUrl(pid) {
+  if (!PH.urls.has(pid)) PH.urls.set(pid, URL.createObjectURL(await photoBlob(pid)));
+  return PH.urls.get(pid);
+}
+/* уменьшаем снимок в браузере: до 1600 px, JPEG — быстрее отправка по мобильному интернету, нет EXIF и геометки */
+async function shrinkPhoto(file, max = 1600, q = 0.82) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch { img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = URL.createObjectURL(file); }); }
+  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+  return new Promise((ok, bad) => cv.toBlob(b => (b ? ok(b) : bad(new Error('jpeg'))), 'image/jpeg', q));
+}
+async function uploadPhoto(oid, file) {
+  const blob = await shrinkPhoto(file);
+  const r = await fetch(`/api/orders/${oid}/photos`, { method: 'POST', body: blob, headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': 'image/jpeg' } });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new ApiErr(r.status, data?.error || { message: r.status === 413 ? 'Фото слишком большое' : `Не удалось сохранить фото (${r.status})` });
+  return data.photos;
+}
+async function mountPhotos(o, florist) {
+  const slot = $('#photos-slot'); if (!slot) return;
+  const canDel = p => isMgr() || p.author_id === S.user.id;
+  const paint = list => {
+    if (!slot.isConnected) return;
+    const full = list.length >= 6;
+    slot.innerHTML = `<div class="card ph-card"><div class="row between wrap"><h2 style="margin:0">Фото букета</h2>${list.length ? `<span class="muted small">${list.length} из 6</span>` : ''}</div>
+      <p class="muted small" style="margin:6px 0 12px">${florist ? 'Сфотографируйте готовый букет — менеджер отправит фото клиенту.' : list.length ? 'Нажмите на фото, чтобы отправить клиенту или скачать.' : 'Флорист ещё не добавил фото. Можно добавить самому.'}</p>
+      <div class="ph-grid">${list.map(p => `<button type="button" class="ph-th" data-ph="${p.id}" aria-label="Фото от ${esc(p.author_name)}, ${fmtWhen(p.at)}"><img alt="" data-src="${p.id}"></button>`).join('')}
+      ${o.status !== 'cancelled' && !full ? `<label class="ph-add" tabindex="0" role="button">${icon('plus')}<span>${list.length ? 'Ещё фото' : 'Сфотографировать'}</span><input type="file" accept="image/*" capture="environment" multiple hidden></label>` : ''}</div></div>`;
+    slot.querySelectorAll('img[data-src]').forEach(im => photoUrl(im.dataset.src).then(u => { im.src = u; }).catch(() => { im.alt = 'нет файла'; }));
+    const add = slot.querySelector('.ph-add'), inp = add?.querySelector('input');
+    add?.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inp.click(); } });
+    inp?.addEventListener('change', async () => {
+      const files = [...inp.files].slice(0, 6 - list.length); if (!files.length) return;
+      add.classList.add('busy'); add.querySelector('span').textContent = 'Сохраняем…';
+      let cur = list;
+      try { for (const f of files) cur = await uploadPhoto(o.id, f); PH.lists.set(o.id, cur); toast(files.length > 1 ? 'Фото сохранены' : 'Фото сохранено', 'good'); }
+      catch (e) { toast(errMsg(e), 'bad'); }
+      paint(cur);
+    });
+    slot.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => openPhoto(o, list.find(p => p.id === b.dataset.ph), canDel, paint));
+  };
+  if (PH.lists.has(o.id)) paint(PH.lists.get(o.id));
+  try { const r = await api('GET', `/orders/${o.id}/photos`); PH.lists.set(o.id, r.photos); paint(r.photos); } catch { /* фото — не главное на странице */ }
+}
+function openPhoto(o, p, canDel, repaint) {
+  const name = `zakaz-${o.number}-${p.id.slice(0, 6)}.jpg`;
+  let ready = null;
+  const share = async () => {
+    const file = new File([ready || await photoBlob(p.id)], name, { type: 'image/jpeg' });
+    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: `Букет, заказ №${o.number}` }); } catch { /* отменили */ } return; }
+    const a = document.createElement('a'); a.href = await photoUrl(p.id); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    toast('Фото скачано — прикрепите его в чате с клиентом');
+  };
+  const acts = [{ label: navigator.canShare ? 'Отправить клиенту' : 'Скачать', cls: 'pri', stay: true, onClick: () => { share().catch(e => toast(errMsg(e), 'bad')); return false; } }];
+  if (canDel(p) && o.status !== 'cancelled') acts.push({ label: 'Удалить', cls: 'danger', stay: true, onClick: async close => {
+    try { const r = await api('DELETE', '/photos/' + p.id); PH.lists.set(o.id, r.photos); close(); repaint(r.photos); toast('Фото удалено'); } catch (e) { toast(errMsg(e), 'bad'); }
+    return false;
+  } });
+  acts.push({ label: 'Закрыть' });
+  modal({ title: `Фото букета · заказ №${o.number}`, body: `<img class="ph-big" alt="Фото букета" id="ph-big"><p class="muted small" style="margin-top:8px">${esc(p.author_name)} · ${fmtWhen(p.at)}</p>`,
+    onOpen: () => { photoUrl(p.id).then(u => { const im = $('#ph-big'); if (im) im.src = u; }).catch(() => {}); photoBlob(p.id).then(b => { ready = b; }).catch(() => {}); }, actions: acts });
+}
 
 /* ---------- касса: поступления за день, отметка о чеке, сверка с отчётом кассы студии ---------- */
 const addDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };

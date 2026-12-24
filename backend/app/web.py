@@ -23,6 +23,7 @@ from . import handlers_profiles  # noqa: F401 — регистрирует ма�
 from . import handlers_loyalty  # noqa: F401 — скидки и бонусы
 from . import handlers_notify  # noqa: F401 — уведомления и «Что нового»
 from . import handlers_cash  # noqa: F401 — касса: поступления и сверка
+from . import handlers_photos  # noqa: F401 — фото готового букета
 from .handlers import ROUTES, Ctx
 from .ratelimit import Limiter, cost
 from .security import read_token
@@ -50,20 +51,20 @@ def client_ip(request: Request, settings: Settings) -> str:
     return request.client.host if request.client else ""
 
 
-async def _read_body(request: Request) -> bytes | None:
+async def _read_body(request: Request, limit: int = MAX_BODY) -> bytes | None:
     """Тело не больше MAX_BODY. Отказ — по заголовку Content-Length до чтения или как только поток превысит предел:
     огромное тело не попадает в память (RESILIENCE_AUDIT R1)."""
     declared = request.headers.get("content-length")
     if declared is not None:
         try:
-            if int(declared) > MAX_BODY:
+            if int(declared) > limit:
                 return None
         except ValueError:
             return None
     chunks, size = [], 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_BODY:
+        if size > limit:
             return None
         chunks.append(chunk)
     return b"".join(chunks)
@@ -89,10 +90,12 @@ def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
                 return resp
             body = {}
             if request.method in ("POST", "PATCH", "PUT"):
-                raw = await _read_body(request)
+                raw = await _read_body(request, r.raw or MAX_BODY)
                 if raw is None:
-                    return _err(413, "too_large", "Слишком большой запрос")
-                if raw:
+                    return _err(413, "too_large", "Слишком большой файл" if r.raw else "Слишком большой запрос")
+                if r.raw:
+                    body = {"_raw": raw, "_ctype": request.headers.get("content-type", "")}
+                elif raw:
                     try:
                         body = json.loads(raw)
                     except Exception:
@@ -116,6 +119,9 @@ def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
                                     {"u": u["id"], "n": u["name"]})
                 ctx = Ctx(s=s, settings=settings, user=user, params=dict(request.path_params), query=dict(request.query_params), body=body, ip=ip, db=db)
                 res = await r.fn(ctx)
+            if isinstance(res, Response):  # файл (фото) — отдаём как есть
+                res.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - t0) * 1000:.0f}"
+                return res
             status, data = res if isinstance(res, tuple) else (200, res)
             resp = JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
             resp.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - t0) * 1000:.0f}"
@@ -140,7 +146,7 @@ def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
 
 # Заголовки безопасности для всех ответов (RM-09). Интерфейс не использует встроенные скрипты и сторонние ресурсы,
 # поэтому скрипты разрешены только со своего адреса; стили в разметке задаются атрибутом style — для них 'unsafe-inline'.
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; "
        "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 SECURITY_HEADERS = [
     (b"content-security-policy", CSP.encode()),

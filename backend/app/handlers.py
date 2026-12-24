@@ -46,14 +46,15 @@ class Route:
     fn: object
     roles: tuple | None
     auth: bool
+    raw: int = 0  # >0: тело — двоичные данные (фото) не больше raw байт, в c.body["_raw"]
 
 
 ROUTES: list[Route] = []
 
 
-def route(method, path, roles=None, auth=True):
+def route(method, path, roles=None, auth=True, raw=0):
     def deco(fn):
-        ROUTES.append(Route(method, path, fn, roles, auth))
+        ROUTES.append(Route(method, path, fn, roles, auth, raw))
         return fn
     return deco
 
@@ -137,7 +138,7 @@ async def health(c: Ctx):
 async def config(c: Ctx):
     return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "pay_methods": rules.PAY_METHODS,
             "delivery": rules.DELIVERY, "statuses": rules.STATUS_RU,
-            "today": c.today.isoformat()}
+            "today": c.today.isoformat(), "photos": bool(c.settings.photo_dir)}
 
 
 # ---------------- вход ----------------

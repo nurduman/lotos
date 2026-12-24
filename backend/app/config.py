@@ -20,6 +20,8 @@ class Settings:
     client_ip_header: str = field(default_factory=lambda: os.environ.get("CLIENT_IP_HEADER", "cf-connecting-ip").strip().lower())
     # множитель всех лимитов ratelimit.py (тестовые серверы ставят большой, чтобы наборы тестов не упирались в лимиты)
     rate_limit_scale: float = field(default_factory=lambda: float(os.environ.get("RATE_LIMIT_SCALE", "1")))
+    # папка для фото букетов (том на своём сервере); пусто — фото выключены (на Render диск временный)
+    photo_dir: str = field(default_factory=lambda: os.environ.get("PHOTO_DIR", "").strip())
     static_dir: str = field(default_factory=lambda: os.environ.get(
         "STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "..", "frontend")))
 
