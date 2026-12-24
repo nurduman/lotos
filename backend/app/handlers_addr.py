@@ -2,9 +2,12 @@
 
 Надёжность: подсказка никогда не ломает форму. 2GIS отвечает за TIMEOUT секунд или не участвует; при ошибке
 менеджер видит адреса из прошлых заказов студии и вводит остальное вручную. Запросов к 2GIS — не больше
-RATE в минуту на студию (ключ платный, лимит общий).
+RATE в минуту на студию (DEMO_RATE — в общей демо-студии) и не больше DGIS_DAILY_BUDGET в сутки на весь ключ:
+ключ платный, и без общего потолка его можно израсходовать, регистрируя новые студии (RESILIENCE_AUDIT R3).
+Счётчики в памяти процесса; после перезапуска сутки считаются заново — потолок всё равно ограничивает расход.
 """
 import asyncio
+import os
 import time
 from collections import defaultdict, deque
 
@@ -15,19 +18,35 @@ from .handlers import MANAGER, Ctx, deny_in_demo, route
 
 DIRECTOR = ("director",)
 RATE = 120
+DEMO_RATE = 20
+DEMO_DAILY = 300
 _calls: dict[str, deque] = defaultdict(deque)
+_day = {"day": "", "all": 0, "demo": 0}
 
 
-def _allow(tid: str) -> bool:
+def daily_budget() -> int:
+    return int(os.environ.get("DGIS_DAILY_BUDGET", "3000"))
+
+
+def _allow(tid: str, demo: bool = False) -> str:
+    """'' — можно; 'minute' — лимит студии в минуту; 'day' — исчерпан дневной потолок ключа (или демо)."""
+    today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5 * 3600))  # сутки по Алматы
+    if _day["day"] != today:
+        _day.update(day=today, all=0, demo=0)
+    if _day["all"] >= daily_budget() or (demo and _day["demo"] >= DEMO_DAILY):
+        return "day"
     now, q = time.monotonic(), _calls[tid]
     while q and q[0] < now - 60:
         q.popleft()
-    if len(q) >= RATE:
-        return False
+    if len(q) >= (DEMO_RATE if demo else RATE):
+        return "minute"
     q.append(now)
+    _day["all"] += 1
+    if demo:
+        _day["demo"] += 1
     if len(_calls) > 5000:
         _calls.clear()
-    return True
+    return ""
 
 
 @route("GET", "/api/address/suggest", roles=MANAGER)
@@ -44,8 +63,11 @@ async def address_suggest(c: Ctx):
         return {"items": history, "provider": "off"}
     if city not in rules.CITIES:
         return {"items": history, "provider": "city", "warning": "Подсказки 2GIS — только по Алматы и Астане"}
-    if not _allow(c.tid):
+    limit = _allow(c.tid, bool(t and t.get("is_demo")))
+    if limit == "minute":
         return {"items": history, "provider": "busy", "warning": "Слишком много запросов подсказок — подождите минуту"}
+    if limit == "day":
+        return {"items": history, "provider": "busy", "warning": "Подсказки 2GIS на сегодня закончились — введите адрес вручную"}
     try:
         found = await asyncio.to_thread(geo.suggest, q, city)
     except geo.GeoError as e:

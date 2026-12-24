@@ -36,9 +36,12 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def make_token(secret: str, user_id: str, tenant_id: str, ttl_hours: int) -> str:
+def make_token(secret: str, user_id: str, tenant_id: str, ttl_hours: int, demo: bool = False) -> str:
     now = int(time.time())
-    return jwt.encode({"sub": user_id, "tid": tenant_id, "iat": now, "exp": now + ttl_hours * 3600}, secret, algorithm="HS256")
+    claims = {"sub": user_id, "tid": tenant_id, "iat": now, "exp": now + ttl_hours * 3600}
+    if demo:
+        claims["demo"] = True  # общий демо-доступ: свои, более строгие лимиты запросов
+    return jwt.encode(claims, secret, algorithm="HS256")
 
 
 def read_token(secret: str, token: str) -> dict | None:

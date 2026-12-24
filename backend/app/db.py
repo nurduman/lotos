@@ -5,6 +5,7 @@
 Результаты всегда приходят как JSON, поэтому форма данных одинакова в любом драйвере.
 """
 import contextlib
+import os
 import json
 import re
 
@@ -73,6 +74,9 @@ class _SaSession(Session):
             raise DbUnavailable(str(e.orig)) from e
 
 
+STATEMENT_TIMEOUT_MS = os.environ.get("STATEMENT_TIMEOUT_MS", "8000")
+
+
 class SaDatabase(Database):
     def __init__(self, url: str):
         from sqlalchemy import text
@@ -84,7 +88,11 @@ class SaDatabase(Database):
         # параметры ssl в url (sslmode=...) asyncpg не понимает — убираем, SSL включается через ?ssl=require
         url = re.sub(r"[?&]sslmode=[^&]*", "", url)
         self._text = text
-        self.engine = create_async_engine(url, pool_size=8, max_overflow=8, pool_pre_ping=True, pool_timeout=8, pool_recycle=1800)
+        # statement_timeout: зависший или слишком тяжёлый запрос не держит соединение из пула (RESILIENCE_AUDIT R8);
+        # idle_in_transaction: оборванная на полпути транзакция не держит блокировки
+        self.engine = create_async_engine(url, pool_size=8, max_overflow=8, pool_pre_ping=True, pool_timeout=8, pool_recycle=1800,
+                                          connect_args={"server_settings": {"statement_timeout": STATEMENT_TIMEOUT_MS,
+                                                                             "idle_in_transaction_session_timeout": "20000"}})
 
     @contextlib.asynccontextmanager
     async def session(self, tenant_id):
