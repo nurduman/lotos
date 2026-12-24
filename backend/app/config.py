@@ -18,6 +18,8 @@ class Settings:
     # Заголовок с настоящим IP клиента, который выставляет доверенный прокси (Render работает за Cloudflare).
     # Пусто — брать последний адрес из X-Forwarded-For (его добавляет ближайший прокси), иначе адрес соединения.
     client_ip_header: str = field(default_factory=lambda: os.environ.get("CLIENT_IP_HEADER", "cf-connecting-ip").strip().lower())
+    # множитель всех лимитов ratelimit.py (тестовые серверы ставят большой, чтобы наборы тестов не упирались в лимиты)
+    rate_limit_scale: float = field(default_factory=lambda: float(os.environ.get("RATE_LIMIT_SCALE", "1")))
     static_dir: str = field(default_factory=lambda: os.environ.get(
         "STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "..", "frontend")))
 

@@ -168,7 +168,7 @@ def user_view(u: dict) -> dict:
 
 
 async def _login_result(c: Ctx, u: dict, t: dict):
-    token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours)
+    token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours, demo=bool(t and t.get("is_demo")))
     full = await repo.current_user(c.s, u["id"]) or u  # после set_config студии: видна отметка «ещё и флорист»
     return {"token": token, "user": user_view({**u, "also_florist": full.get("also_florist", False)}), "tenant": tenant_view(t)}
 

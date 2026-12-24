@@ -23,7 +23,10 @@ from . import handlers_profiles  # noqa: F401 — регистрирует ма�
 from . import handlers_loyalty  # noqa: F401 — скидки и бонусы
 from . import handlers_notify  # noqa: F401 — уведомления и «Что нового»
 from .handlers import ROUTES, Ctx
+from .ratelimit import Limiter, cost
 from .security import read_token
+
+MAX_BODY = 20_000  # байт: заказ с длинной перепиской и открыткой укладывается с запасом
 
 log = logging.getLogger("crm")
 
@@ -46,7 +49,26 @@ def client_ip(request: Request, settings: Settings) -> str:
     return request.client.host if request.client else ""
 
 
-def _make_endpoint(r, db: Database, settings: Settings):
+async def _read_body(request: Request) -> bytes | None:
+    """Тело не больше MAX_BODY. Отказ — по заголовку Content-Length до чтения или как только поток превысит предел:
+    огромное тело не попадает в память (RESILIENCE_AUDIT R1)."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > MAX_BODY:
+                return None
+        except ValueError:
+            return None
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
     async def endpoint(request: Request):
         t0 = time.perf_counter()
         ctx = None
@@ -57,10 +79,17 @@ def _make_endpoint(r, db: Database, settings: Settings):
                 claims = read_token(settings.jwt_secret, h[7:]) if h.lower().startswith("bearer ") else None
                 if not claims:
                     return _err(401, "unauthorized", "Войдите заново")
+            ip = client_ip(request, settings)
+            # общий ограничитель — до чтения тела и до базы: лишний запрос почти ничего не стоит серверу
+            wait = limiter.check(limiter.keys(claims, ip), cost(request.method, r.path, request.query_params))
+            if wait:
+                resp = _err(429, "rate_limited", f"Слишком много запросов. Подождите {wait} с и повторите.", extra={"retry_after": wait})
+                resp.headers["Retry-After"] = str(wait)
+                return resp
             body = {}
             if request.method in ("POST", "PATCH", "PUT"):
-                raw = await request.body()
-                if len(raw) > 20_000:
+                raw = await _read_body(request)
+                if raw is None:
                     return _err(413, "too_large", "Слишком большой запрос")
                 if raw:
                     try:
@@ -69,7 +98,6 @@ def _make_endpoint(r, db: Database, settings: Settings):
                         return _err(400, "bad_json", "Не удалось прочитать запрос")
                     if not isinstance(body, dict):
                         return _err(400, "bad_json", "Не удалось прочитать запрос")
-            ip = client_ip(request, settings)
             async with db.session(claims["tid"] if claims else None) as s:
                 user = None
                 if claims:
@@ -145,7 +173,8 @@ class SecurityHeaders:
 
 
 def build_app(db: Database, settings: Settings) -> Starlette:
-    routes = [SRoute(r.path, _make_endpoint(r, db, settings), methods=[r.method]) for r in ROUTES]
+    limiter = Limiter(settings.rate_limit_scale)
+    routes = [SRoute(r.path, _make_endpoint(r, db, settings, limiter), methods=[r.method]) for r in ROUTES]
     static_root = os.path.realpath(settings.static_dir)
 
     async def api_not_found(request: Request):
