@@ -24,6 +24,7 @@ from . import handlers_loyalty  # noqa: F401 — скидки и бонусы
 from . import handlers_notify  # noqa: F401 — уведомления и «Что нового»
 from . import handlers_cash  # noqa: F401 — касса: поступления и сверка
 from . import handlers_photos  # noqa: F401 — фото готового букета
+from . import handlers_branches  # noqa: F401 — несколько точек студии
 from .handlers import ROUTES, Ctx
 from .ratelimit import Limiter, cost
 from .security import read_token

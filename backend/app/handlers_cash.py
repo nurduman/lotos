@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .domain import rules
 from .errors import ApiError
-from .handlers import MANAGER, Ctx, route
+from .handlers import MANAGER, Ctx, branch_scope, route, uuid_ok
 
 MAX_SUM = 100_000_000
 
@@ -27,32 +27,34 @@ def _bounds(c: Ctx, d: date) -> tuple[str, str]:
     return a.isoformat(), (a + timedelta(days=1)).isoformat()
 
 
-async def _summary(c: Ctx, d: date) -> dict:
+async def _summary(c: Ctx, d: date, br: str | None) -> dict:
     a, b = _bounds(c, d)
     items = await c.s.fetch(
         "SELECT p.id, p.order_id, o.number, o.name AS customer_name, p.amount, p.method, p.at, p.actor_name, p.receipt, p.legacy "
         "FROM payments p JOIN orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id "
-        "WHERE p.at >= CAST(:a AS text)::timestamptz AND p.at < CAST(:b AS text)::timestamptz ORDER BY p.at",
-        {"a": a, "b": b})
+        "WHERE p.at >= CAST(:a AS text)::timestamptz AND p.at < CAST(:b AS text)::timestamptz "
+        "AND (CAST(:br AS text) IS NULL OR o.branch_id = CAST(:br AS text)::uuid) ORDER BY p.at",
+        {"a": a, "b": b, "br": br})
     totals: dict[str, int] = {}
     for p in items:
         m = p["method"] or "Не указан"
         totals[m] = totals.get(m, 0) + int(p["amount"])
     closing = await c.s.one(
-        "SELECT day, sums, note, actor_name, at FROM cash_closings WHERE day = CAST(:d AS text)::date", {"d": d.isoformat()})
+        "SELECT day, sums, note, actor_name, at FROM cash_closings WHERE day = CAST(:d AS text)::date "
+        "AND branch_id IS NOT DISTINCT FROM CAST(:br AS text)::uuid", {"d": d.isoformat(), "br": br})
     no_receipt = [p for p in items if not p["receipt"] and not p["legacy"] and int(p["amount"]) > 0]
     diff = {}
     if closing:
         for m in sorted(closing["sums"]):  # сверяем только способы, внесённые из отчёта кассы
             diff[m] = int(closing["sums"].get(m, 0)) - totals.get(m, 0)
-    return {"day": d.isoformat(), "items": items, "totals": totals, "total": sum(totals.values()),
+    return {"day": d.isoformat(), "branch_id": br, "items": items, "totals": totals, "total": sum(totals.values()),
             "methods": rules.PAY_METHODS, "no_receipt": len(no_receipt),
             "no_receipt_sum": sum(int(p["amount"]) for p in no_receipt), "closing": closing, "diff": diff}
 
 
 @route("GET", "/api/cash", roles=MANAGER)
 async def cash_day(c: Ctx):
-    return await _summary(c, _day(c))
+    return await _summary(c, _day(c), branch_scope(c, c.query.get("branch")))
 
 
 @route("PATCH", "/api/payments/{id}", roles=MANAGER)
@@ -63,8 +65,9 @@ async def payment_receipt(c: Ctx):
     v = v.strip()
     row = await c.s.one(
         "UPDATE payments SET receipt = :r, receipt_at = CASE WHEN :r = '' THEN NULL ELSE now() END "
-        "WHERE id = CAST(:id AS uuid) AND amount > 0 RETURNING id, receipt",
-        {"r": v, "id": c.params["id"]})
+        "WHERE id = CAST(:id AS uuid) AND amount > 0 AND (CAST(:br AS text) IS NULL OR EXISTS (SELECT 1 FROM orders o "
+        "WHERE o.tenant_id = payments.tenant_id AND o.id = payments.order_id AND o.branch_id = CAST(:br AS text)::uuid)) RETURNING id, receipt",
+        {"r": v, "id": uuid_ok(c.params["id"]), "br": branch_scope(c)})
     if not row:
         raise ApiError(404, "not_found", "Поступление не найдено")
     return row
@@ -97,10 +100,14 @@ async def cash_closing(c: Ctx):
         errors["note"] = "Комментарий до 300 символов"
     if errors:
         raise ApiError(422, "validation", "Проверьте суммы", errors)
+    from .handlers_branches import check_branch, main_branch
+    br = await check_branch(c, c.body.get("branch_id"))
+    if not br and await main_branch(c):
+        raise ApiError(422, "validation", "Выберите точку: у каждой точки своя касса", {"branch_id": "Выберите точку"})
     await c.s.run(
-        "INSERT INTO cash_closings (tenant_id, day, sums, note, actor_id, actor_name) "
-        "VALUES (app_tenant(), CAST(:d AS text)::date, CAST(:s AS text)::jsonb, :n, CAST(:u AS uuid), :un) "
-        "ON CONFLICT (tenant_id, day) DO UPDATE SET sums = EXCLUDED.sums, note = EXCLUDED.note, "
+        "INSERT INTO cash_closings (tenant_id, day, sums, note, actor_id, actor_name, branch_id) "
+        "VALUES (app_tenant(), CAST(:d AS text)::date, CAST(:s AS text)::jsonb, :n, CAST(:u AS uuid), :un, CAST(:br AS text)::uuid) "
+        "ON CONFLICT ON CONSTRAINT cash_closings_branch_day_key DO UPDATE SET sums = EXCLUDED.sums, note = EXCLUDED.note, "
         "actor_id = EXCLUDED.actor_id, actor_name = EXCLUDED.actor_name, at = now()",
-        {"d": d.isoformat(), "s": sums, "n": note.strip(), "u": c.user["id"], "un": c.user["name"]})
-    return await _summary(c, d)
+        {"d": d.isoformat(), "s": sums, "n": note.strip(), "u": c.user["id"], "un": c.user["name"], "br": br})
+    return await _summary(c, d, br)

@@ -12,7 +12,7 @@ const store = {
 const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
-const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES];
+const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES, 'branches'];
 const PAGES_BY_ROLE = { manager: MANAGER_PAGES, florist: FLORIST_PAGES, director: DIRECTOR_PAGES };
 const ROLE_RU = { manager: 'Менеджер', florist: 'Флорист', director: 'Директор' };
 const roleText = (u = S.user) => ROLE_RU[u.role] + ((u.roles ? u.roles.includes('florist') : u.also_florist) && u.role !== 'florist' ? ' и флорист' : '');
@@ -27,6 +27,7 @@ const chans = () => S.tenant?.channels || S.cfg?.channels || [];
 
 /* ---------- иконки ---------- */
 const IC = {
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0114 0C19 14.8 12 21 12 21z" stroke-linejoin="round"/><circle cx="12" cy="9.5" r="2.5"/>',
   orders: '<path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/>', plus: '<path d="M12 5v14M5 12h14" stroke-linecap="round"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.5a3.5 3.5 0 010 7M18 14.8c2 .6 3.2 2.2 3.5 5.2" stroke-linecap="round"/>',
   box: '<path d="M3 8l9-5 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8" stroke-linejoin="round"/>', log: '<path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4" stroke-linecap="round"/>',
@@ -177,11 +178,11 @@ function watchStart(root, form, kind, formId) {
 
 /* ---------- сессия ---------- */
 function setSession(res) {
-  S.token = res.token; S.user = res.user; S.tenant = res.tenant;
+  S.token = res.token; S.user = res.user; S.tenant = res.tenant; S.branches = null;
   store.set('crm_token', res.token);
 }
 function logout(expired = false) {
-  S.token = S.user = S.tenant = null; S.kaspi = undefined; store.set('crm_token', null); stopPoll(); stopNotifPoll();
+  S.token = S.user = S.tenant = S.branches = null; S.myBranch = null; S.branch = ''; S.kaspi = undefined; store.set('crm_token', null); stopPoll(); stopNotifPoll();
   $('#app').innerHTML = '';
   if (expired) toast('Сессия закончилась. Войдите заново.', 'bad');
   go('login', null, true);
@@ -201,7 +202,7 @@ const NAV = {
   manager: [['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['cash', 'Касса', 'coins'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
   florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box']],
   director: [['-', 'Финансы'], ['fin', 'Обзор', 'chart'], ['money', 'Операции', 'wallet'], ['payroll', 'Зарплата', 'coins'], ['fixed', 'Постоянные расходы', 'repeat'], ['taxes', 'Налоги', 'percent'], ['reports', 'Отчёты', 'report'],
-    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['cash', 'Касса', 'coins'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team']],
+    ['-', 'Работа студии'], ['board', 'Заказы', 'orders'], ['new', 'Новый заказ', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['cash', 'Касса', 'coins'], ['notify', 'Уведомления', 'bell'], ['team', 'Команда', 'team'], ['branches', 'Точки', 'pin']],
 };
 const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['clients', 'Клиенты', 'users'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']], florist: [['assembly', 'К сборке', 'flower'], ['stock', 'Склад', 'box'], ['more', 'Ещё', 'more']],
   director: [['fin', 'Обзор', 'chart'], ['board', 'Заказы', 'orders'], ['new', 'Новый', 'plus'], ['money', 'Деньги', 'wallet'], ['more', 'Ещё', 'more']] };
@@ -209,21 +210,43 @@ const TABS = { manager: [['board', 'Заказы', 'orders'], ['new', 'Новы�
 const navFor = role => alsoFlorist() ? NAV[role].flatMap(x => x[0] === 'new' ? [x, ['assembly', 'К сборке', 'flower']] : [x]) : NAV[role];
 const tabsFor = role => alsoFlorist() && role === 'manager' ? TABS.manager.map(x => x[0] === 'stock' ? ['assembly', 'Сборка', 'flower'] : x) : TABS[role];
 function renderShell(active) {
-  const role = S.user.role, key = role + S.user.id + (S.user.roles || []).join();
+  const role = S.user.role, key = role + S.user.id + (S.user.roles || []).join() + (S.branches || []).map(b => b.id + b.name).join() + (S.myBranch || '');
   if ($('#view') && $('.shell')?.dataset.role === key) { setActive(active); return; }
   const link = ([k, l, i]) => k === '-' ? `<div class="nav-h">${l}</div>` : `<a href="#${k}" data-nav="${k}">${icon(i)}<span>${l}</span><span class="count hide" data-count="${k}"></span></a>`;
   $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${key}">
-    <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>
+    <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}
       <nav class="nav" aria-label="Разделы">${navFor(role).map(link).join('')}</nav>
       <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
-    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div><span class="mob-me">${roleText()}</span>${canNotify() ? `<a class="mob-bell" href="#notify" data-nav-bell aria-label="Уведомления">${icon('bell')}<span class="count hide" data-count="notify"></span></a>` : ''}</div>
+    <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}<span class="mob-me">${roleText()}</span>${canNotify() ? `<a class="mob-bell" href="#notify" data-nav-bell aria-label="Уведомления">${icon('bell')}<span class="count hide" data-count="notify"></span></a>` : ''}</div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${tabsFor(role).map(link).join('')}</nav></div></div>`;
   $('#logout1').onclick = () => logout();
+  $$('[data-br-pick]').forEach(x => x.onchange = () => setBranch(x.value));
   $('#skip').onclick = () => $('#main').focus();
   setActive(active);
   startNotifPoll();
 }
+
+/* ---------- точки студии: пока точка одна, ничего этого не видно ---------- */
+async function loadBranches(force) {
+  if (!force && S.branches) return S.branches;
+  try { const r = await api('GET', '/branches'); S.branches = r.branches; S.myBranch = r.mine || null; } catch { S.branches = S.branches || []; }
+  S.branch = S.myBranch || store.get('crm_branch') || '';
+  if (S.branch && !S.branches.some(b => b.id === S.branch)) S.branch = '';
+  return S.branches;
+}
+const multi = () => (S.branches || []).length > 1;
+const brName = id => (S.branches || []).find(b => b.id === id)?.name || '';
+const brQ = (sep = '&') => S.branch ? `${sep}branch=${S.branch}` : '';
+const brTag = id => multi() && !S.branch && id ? `<span class="badge b-br">${esc(brName(id))}</span>` : '';
+const brOptions = (sel, all) => (all ? `<option value="">Все точки</option>` : '') + S.branches.map(b => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+/* Переключатель точки в меню: директор и менеджер без привязки смотрят одну точку или все сразу */
+function branchPick() {
+  if (!multi()) return '';
+  if (S.myBranch) return `<div class="br-pick fixed" title="Вы работаете в этой точке">${icon('pin')}<span>${esc(brName(S.myBranch))}</span></div>`;
+  return `<label class="br-pick">${icon('pin')}<span class="sr">Точка</span><select data-br-pick aria-label="Точка">${brOptions(S.branch, true)}</select></label>`;
+}
+function setBranch(id) { S.branch = id; store.set('crm_branch', id || null); $$('[data-br-pick]').forEach(x => { x.value = id; }); route(); }
 /* ---------- уведомления: счётчик в меню обновляется сам, раз в 30 секунд ---------- */
 const canNotify = () => ['manager', 'director'].includes(S.user?.role);
 function paintNotif(r) {
@@ -270,6 +293,7 @@ async function route() {
   if (name === 'login' || !name) return go(home(), null, true);
   const allowed = allowedPages();
   if (!allowed.includes(name)) { if (pages[name]) toast('Этот раздел недоступен для вашей роли', 'bad'); return go(home(), null, true); }
+  await loadBranches(); if (stale(my)) return;
   renderShell(name);
   window.scrollTo(0, 0);
   view().onclick = null; S.busy = false;
@@ -349,7 +373,10 @@ const seg = (name, opts, cur, label) => `<div class="seg" role="group" aria-labe
 function orderFormHtml(v = {}, { edit = false } = {}) {
   const fh = k => fieldHtml({ k, ...OF[k] }, v[k] ?? '');
   const other = !!(v.recipient_name || v.recipient_phone), pickup = v.delivery === 'pickup';
-  return `<div id="form" class="oform" data-bonus0="${+v.bonus_used || 0}"><div class="ocol">
+  const br = v.branch_id || S.myBranch || S.branch || (multi() ? S.branches[0].id : '');
+  const brFld = multi() ? (edit || S.myBranch ? `<p class="br-line">${icon('pin')}Точка: <b>${esc(brName(br))}</b></p>`
+    : `<div class="fld br-fld"><label for="f-branch">Точка, которая собирает заказ</label><select id="f-branch">${brOptions(br)}</select></div>`) : '';
+  return `${brFld}<div id="form" class="oform" data-bonus0="${+v.bonus_used || 0}" data-branch="${br}"><div class="ocol">
     <fieldset class="sect s-client"><legend><span class="sn" aria-hidden="true">1</span>Заказчик<span class="lg-sub">кто заказал и платит</span></legend>
       <div class="grid2">${fh('name')}${fh('phone')}${edit ? fh('channel') : ''}</div></fieldset>
     <fieldset class="sect s-recip"><legend><span class="sn" aria-hidden="true">2</span>Получатель<span class="lg-sub">кому вручить букет</span></legend>
@@ -530,7 +557,9 @@ function bindLines(form, saved = []) {
   price.addEventListener('input', paintSum);
   form.addEventListener('bonus:changed', paintSum);
   form.addEventListener('lines:reset', () => { rows = JSON.parse(hidden.value || '[]'); draw(); });
-  api('GET', '/stock').then(r => { stock = r.items; loaded = true; draw(); }).catch(() => { sumEl.textContent = 'Склад не загрузился — состав можно описать текстом'; });
+  const loadStock = () => api('GET', '/stock' + (form.dataset.branch ? '?branch=' + form.dataset.branch : '')).then(r => { stock = r.items; loaded = true; draw(); }).catch(() => { sumEl.textContent = 'Склад не загрузился — состав можно описать текстом'; });
+  form.addEventListener('branch:changed', () => { rows = rows.filter(r => !r.item_id); loaded = false; draw(); loadStock(); });
+  loadStock();
   draw();
 }
 /* Цена продажи к сумме по составу: наценка или скидка. Сервер считает так же (rules.price_vs_lines) */
@@ -586,6 +615,8 @@ function bindLoyalty(form) {
 }
 function bindOrderForm(root, saved) {
   const form = $('#form', root);
+  const fb = $('#f-branch', root);
+  if (fb) fb.onchange = () => { form.dataset.branch = fb.value; form.dispatchEvent(new Event('branch:changed')); toast(`Склад точки «${brName(fb.value)}»: состав выберите заново`); };
   bindDays(root);
   bindLines(form, saved);
   bindAddr(form);
@@ -706,6 +737,7 @@ function orderCard(o, withDay) {
   const debt = isDebt(o), left = debtLeft(o);
   if (debt) flags.push(`<span class="badge b-unpaid">${o.pay === 'Предоплата' ? esc(payText(o)) : `Не оплачено · ${money(left)}`}</span>`);
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
+  if (brTag(o.branch_id)) flags.push(brTag(o.branch_id));
   return `<a class="oc${debt ? ' debt' : ''}${debt && ['delivery', 'done'].includes(o.status) ? ' hot' : ''}" href="#order/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
     <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
 }
@@ -721,6 +753,7 @@ pages.board = async (_, my) => {
   const load = async () => {
     // поиск ищет по всем датам: клиент звонит про заказ, а менеджер не помнит, на какой он день
     const qs = new URLSearchParams({ date: f.q ? 'all' : f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
+    if (S.branch) qs.set('branch', S.branch);
     const data = await api('GET', '/orders?' + qs);
     if (stale(my) || S.dragging) return; // во время перетаскивания доску не перерисовываем
     S.today = data.today; draw(data.orders);
@@ -932,6 +965,7 @@ pages.new = async () => {
     if (st.parseId) body.parse_id = st.parseId;
     if (body.price === '') delete body.price;
     if (confirm) body.confirm_duplicate = true;
+    if ($('#form')?.dataset.branch) body.branch_id = $('#form').dataset.branch;
     try {
       const r = await api('POST', '/orders', body, { timeout: 20000 });
       toast(r.repeat ? `Заказ №${r.order.number} уже сохранён` : send ? `Заказ №${r.order.number} создан и отправлен флористу` : `Заказ №${r.order.number} сохранён`, 'good');
@@ -1047,7 +1081,7 @@ pages.order = async (id, my) => {
     const legacy = o.pay === 'Предоплата' && !o.paid, canPay = o.status !== 'cancelled' && o.pay !== 'Оплачено';
     view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#board">← Все заказы</a></p>
       ${pageHead(`Заказ №${o.number} ${statusBadge(o.status)}`, `${fmtDay(o.due_date)}, ${o.due_time} · ${DELIVERY_RU[o.delivery] || ''} · ${esc(o.channel)}`, acts.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join(''))}
-      ${orderSteps(o, d.events)}${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
+      ${multi() ? `<p class="br-line">${icon('pin')}Точка: <b>${esc(brName(o.branch_id))}</b>${o.status === 'new' && !o.sent_rev && !o.stock_done && !S.myBranch ? ' <button class="linkbtn" data-act="branch">перенести</button>' : ''}</p>` : ''}${orderSteps(o, d.events)}${alerts}${orderFocus(o)}<div class="two"><div class="stack"><div id="details" class="osects">
         <div class="osect-pair">${osect('client', 'Заказчик', kv('Имя', `${esc(o.name)}${o.client_id ? ` · <a href="#client/${o.client_id}">профиль и история</a>` : ''}`) + kv('Телефон', phoneLink(o.phone)) + kv('Откуда', esc(o.channel)))}
         ${osect('recipient', 'Получатель', o.recipient_name || o.recipient_phone ? kv('Имя', `${esc(o.recipient_name)}${o.recipient_id ? ` · <a href="#recipient/${o.recipient_id}">профиль</a>` : ''}`) + kv('Телефон', o.recipient_phone ? phoneLink(o.recipient_phone) : '<span class="warn-t">Нет телефона — курьер позвонит заказчику</span>') : kv('Кто', 'Сам заказчик'))}</div>
         ${osect('delivery', DELIVERY_RU[o.delivery] || 'Получение', `${kv('Когда', `${fmtDay(o.due_date)}, ${o.due_time} ${dueBadge(o)}`)}${o.delivery === 'pickup' ? kv('Где', 'Заберут в студии') : kv('Адрес', addrView(o))}${kv('Комментарий', esc(o.comment))}`)}
@@ -1073,6 +1107,8 @@ pages.order = async (id, my) => {
       }
       else if (a === 'edit') startEdit();
       else if (a === 'pay') payModal();
+      else if (a === 'branch') modal({ title: `Перенести заказ №${o.number}`, body: `<div class="fld"><label for="mv-br">Какая точка соберёт заказ</label><select id="mv-br">${brOptions(o.branch_id)}</select></div><p class="muted small">Цветы в составе должны быть со склада этой точки.</p><div class="errtxt" id="merr" role="alert"></div>`,
+        actions: [{ label: 'Отмена' }, { label: 'Перенести', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', `/orders/${id}/branch`, { branch_id: $('#mv-br').value }); close(); toast(`Заказ передан в точку «${brName($('#mv-br')?.value) || ''}»`, 'good'); await load(); } catch (x) { $('#merr').textContent = errMsg(x); return false; } } }] });
       else if (a === 'answer') {
         const text = $('#ans').value.trim();
         if (!text) { $('#ans').focus(); return toast('Напишите ответ', 'bad'); }
@@ -1177,7 +1213,7 @@ pages.assembly = async (_, my) => {
     catch (e) { toast(errMsg(e), 'bad'); }
     await load().catch(() => {});
   }, { cards: '.fcols .fcard', box: '#fcols', can: floristMove, locked: o => fcol(o) === 'ready' });
-  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1'); if (stale(my) || S.dragging) return; S.today = r.today; orders = r.orders; draw(); };
+  const load = async () => { const r = await api('GET', '/orders?date=all&queue=1' + brQ()); if (stale(my) || S.dragging) return; S.today = r.today; orders = r.orders; draw(); };
   S.pollFn = load; startPoll(load, 8000); await load();
 };
 /* Пункты проверки приходят с сервера: только то, что есть в этом заказе (открытку вкладывает менеджер) */
@@ -1393,7 +1429,7 @@ pages.stock = async (_, my) => {
       <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
       : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
   };
-  const load = async () => { const r = await api('GET', '/stock'); if (stale(my)) return; items = r.items; draw(); };
+  const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; draw(); };
   const op = (kind, item) => modal({
     title: `${kind === 'off' ? 'Списание' : 'Приход'}: ${item.name}`,
     body: `<div class="fld"><label for="qty">Количество (${esc(item.unit)})</label><input id="qty" type="number" min="1" inputmode="numeric" placeholder="${kind === 'off' ? `не больше ${item.qty}` : '10'}"></div>
@@ -1406,9 +1442,9 @@ pages.stock = async (_, my) => {
   const priceModal = item => modal({ title: `Цена: ${item.name}`, body: `<div class="fld"><label for="pr">Цена продажи за ${esc(item.unit)}, ₸</label><input id="pr" type="number" min="0" step="100" inputmode="numeric" value="${item.price || ''}" placeholder="0"><div class="hint">Из этой цены считается сумма букета, когда цветок выбран в заказе. Цены в уже сохранённых заказах не меняются.</div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('pk', item.kind)}<div class="hint">Материалы списываются со склада, но в цену букета не входят.</div></div><div class="errtxt" id="merr" role="alert"></div>`,
     actions: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'pri', stay: true, onClick: async close => { try { await api('PATCH', `/stock/${item.id}`, { price: $('#pr').value.trim() || 0, kind: $('[name=pk]:checked').value }); close(); toast('Сохранено', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.price || errMsg(e); return false; } } }] });
   $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'), pr = e.target.closest('[data-price]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); if (pr) priceModal(items.find(i => i.id === pr.dataset.price)); };
-  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="fld"><label for="np">Цена продажи, ₸</label><input id="np" type="number" min="0" step="100" inputmode="numeric" placeholder="0"></div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('nk')}</div><div class="errtxt" id="merr" role="alert"></div>`,
-    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт', price: $('#np').value.trim() || 0, kind: $('[name=nk]:checked').value }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || e.fields?.price || errMsg(e); return false; } } }] }));
-  const loadMoves = async () => { const r = await api('GET', '/stock/moves'); $('#moves').innerHTML = r.moves.length ? `<div class="card" style="padding:4px 18px">${r.moves.map(m => `<div class="list-row"><div><b>${esc(m.item)}</b> <span class="${m.delta < 0 ? 'badge b-alert' : 'badge b-ready'}">${m.delta > 0 ? '+' : ''}${m.delta} ${esc(m.unit)}</span><div class="muted small">${esc(m.reason)} · ${esc(m.actor_name)}</div></div><span class="muted small">${fmtWhen(m.at)}</span></div>`).join('')}</div>` : '<p class="muted">Движений пока нет</p>'; };
+  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="fld"><label for="np">Цена продажи, ₸</label><input id="np" type="number" min="0" step="100" inputmode="numeric" placeholder="0"></div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('nk')}</div>${multi() && !S.myBranch ? `<div class="fld"><label for="nbr">Точка</label><select id="nbr">${brOptions(S.branch || S.branches[0].id)}</select></div>` : ''}<div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { branch_id: $('#nbr')?.value || S.branch || undefined, name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт', price: $('#np').value.trim() || 0, kind: $('[name=nk]:checked').value }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || e.fields?.price || errMsg(e); return false; } } }] }));
+  const loadMoves = async () => { const r = await api('GET', '/stock/moves' + brQ('?')); $('#moves').innerHTML = r.moves.length ? `<div class="card" style="padding:4px 18px">${r.moves.map(m => `<div class="list-row"><div><b>${esc(m.item)}</b> <span class="${m.delta < 0 ? 'badge b-alert' : 'badge b-ready'}">${m.delta > 0 ? '+' : ''}${m.delta} ${esc(m.unit)}</span><div class="muted small">${esc(m.reason)} · ${esc(m.actor_name)}</div></div><span class="muted small">${fmtWhen(m.at)}</span></div>`).join('')}</div>` : '<p class="muted">Движений пока нет</p>'; };
   $('#movesBox').ontoggle = e => { if (e.target.open) loadMoves().catch(x => toast(errMsg(x), 'bad')); };
   S.pollFn = load; startPoll(load, 15000); await load();
 };
@@ -1416,7 +1452,7 @@ pages.stock = async (_, my) => {
 /* Приход по накладной: все позиции склада таблицей — вписали количества (Enter — следующая строка), сохранили одним разом.
    Новые цветы — строками внизу. Ничего не проводится частично: ошибка в строке — подсветка, остатки не меняются. */
 pages.receive = async (_, my) => {
-  const r = await api('GET', '/stock'); if (stale(my)) return;
+  const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return;
   let items = r.items, q = '', extra = [];
   const qty = {}, dirty = () => Object.values(qty).some(v => v > 0) || extra.some(x => x.name || x.qty);
   view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Приход по накладной', 'Впишите количество у пришедших позиций и сохраните всё разом')}
@@ -1425,11 +1461,11 @@ pages.receive = async (_, my) => {
       <input class="search" type="search" id="rc-q" placeholder="Найти позицию: роза, эвкалипт…" aria-label="Найти позицию"></div>
     <div id="rc-list"></div>
     <div class="card"><h2>Новые позиции</h2><p class="muted small">Если в накладной есть то, чего ещё нет на складе.</p><div id="rc-new"></div><button type="button" class="btn sm" id="rc-add">+ Новая позиция</button></div>
-    <div class="sticky-cta rcv-cta"><span id="rc-sum" class="muted"></span><button class="btn pri big" id="rc-save">Провести приход</button></div><div class="errtxt" id="rc-err" role="alert"></div>`;
+    ${multi() ? `<p class="br-line">${icon('pin')}Приход на склад точки: <b>${S.branch ? esc(brName(S.branch)) : 'выберите точку в меню'}</b></p>` : ''}<div class="sticky-cta rcv-cta"><span id="rc-sum" class="muted"></span><button class="btn pri big" id="rc-save">Провести приход</button></div><div class="errtxt" id="rc-err" role="alert"></div>`;
   const paintSum = () => {
     const n = Object.values(qty).filter(v => v > 0).length + extra.filter(x => x.name && x.qty > 0).length;
     $('#rc-sum').textContent = n ? `Позиций в приходе: ${n}` : 'Впишите количество хотя бы у одной позиции';
-    $('#rc-save').disabled = !n;
+    $('#rc-save').disabled = !n || (multi() && !S.branch);
   };
   const drawList = () => {
     const f = items.filter(i => !q || i.name.toLowerCase().includes(q));
@@ -1457,7 +1493,7 @@ pages.receive = async (_, my) => {
     $('#rc-err').textContent = ''; $$('[data-nerr]').forEach(x => { x.textContent = ''; });
     busy(b, true, 'Проводим…');
     try {
-      const res = await api('POST', '/stock/receive-batch', { rows, new: fresh.map(x => ({ ...x, name: x.name.trim() })), reason: $('#rc-why').value.trim(), cost: $('#rc-cost').value.trim() || null }, { timeout: 20000 });
+      const res = await api('POST', '/stock/receive-batch', { branch_id: S.branch || undefined, rows, new: fresh.map(x => ({ ...x, name: x.name.trim() })), reason: $('#rc-why').value.trim(), cost: $('#rc-cost').value.trim() || null }, { timeout: 20000 });
       toast(`Приход проведён: ${res.received} ${plural(res.received, 'позиция', 'позиции', 'позиций')}`, 'good');
       for (const k in qty) delete qty[k]; extra = []; go('stock');
     } catch (e) {
@@ -1602,11 +1638,46 @@ function openPhoto(o, p, canDel, repaint) {
     onOpen: () => { photoUrl(p.id).then(u => { const im = $('#ph-big'); if (im) im.src = u; }).catch(() => {}); photoBlob(p.id).then(b => { ready = b; }).catch(() => {}); }, actions: acts });
 }
 
+
+/* ---------- точки студии (директор): список, добавление, сводка за месяц ---------- */
+pages.branches = async (_, my) => {
+  const ro = S.tenant.is_demo;
+  const month = S.brMonth || S.today.slice(0, 7);
+  const [list, sum] = await Promise.all([loadBranches(true), multi() ? api('GET', '/branches/summary?month=' + month) : null]); if (stale(my)) return;
+  renderShell('branches');
+  const mName = new Date(month + '-15T12:00:00Z').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const row = b => `<tr><td><b>${esc(b.name)}</b>${b.addr ? `<div class="muted small">${esc(b.addr)}</div>` : ''}</td><td>${b.orders}</td><td>${money(b.amount)}</td><td>${money(b.received)}</td><td>${b.orders ? money(b.avg) : '—'}</td>
+    <td>${b.low_stock ? `<span class="badge b-warn">${b.low_stock}</span>` : '<span class="muted">нет</span>'}</td><td>${b.staff}</td>${ro ? '' : `<td><button class="btn sm" data-edit="${b.id}">Изменить</button></td>`}</tr>`;
+  view().innerHTML = pageHead('Точки', 'Магазины студии: у каждой свои заказы, склад и касса') +
+    (multi() ? `<div class="row wrap" style="gap:10px;margin-bottom:14px">${monthNav(mName, mv => { const d = new Date(month + '-15T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + mv); S.brMonth = d.toISOString().slice(0, 7); route(); })}</div>
+    <section class="card"><h2>Сводка по точкам</h2><p class="muted small" style="margin-bottom:10px">Заказы с датой в этом месяце, кроме отменённых. «Получено» — оплаты, внесённые в этом месяце.</p>
+      <div class="tbl-wrap"><table class="tbl br-tbl"><thead><tr><th>Точка</th><th>Заказов</th><th>Сумма заказов</th><th>Получено</th><th>Средний чек</th><th>Мало на складе</th><th>Сотрудников</th>${ro ? '' : '<th></th>'}</tr></thead>
+      <tbody>${sum.branches.map(row).join('')}</tbody><tfoot><tr><th>Всего</th><th>${sum.total.orders}</th><th>${money(sum.total.amount)}</th><th>${money(sum.total.received)}</th><th>${sum.total.orders ? money(sum.total.avg) : '—'}</th><th></th><th></th>${ro ? '' : '<th></th>'}</tr></tfoot></table></div>
+      <p class="muted small" style="margin-top:10px">Привязать сотрудника к точке — на странице <a href="#team">Команда</a>: он будет видеть только заказы и склад своей точки.</p></section>`
+    : `<section class="card"><h2>Одна точка</h2><p class="muted">Сейчас у студии один магазин, и программа работает как обычно. Добавьте вторую точку — тогда у каждой будут свои заказы, склад и касса, а здесь появится сводка.</p></section>`) +
+    `<section class="card"><h2>${multi() ? 'Добавить точку' : 'Добавить вторую точку'}</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="brf" class="grid2" novalidate>
+      ${list.length ? '' : '<div class="fld" data-fld="main_name"><label for="br-main">Как назвать нынешний магазин</label><input id="br-main" name="main_name" type="text" maxlength="60" placeholder="Например, «Абая, 10»"><span class="muted small">Все прежние заказы и склад останутся в нём</span></div>'}
+      <div class="fld" data-fld="name"><label for="br-name">Название новой точки</label><input id="br-name" name="name" type="text" maxlength="60" placeholder="Например, «ТРЦ Mega»"></div>
+      <div class="fld" data-fld="addr"><label for="br-addr">Адрес <span class="muted">(необязательно)</span></label><input id="br-addr" name="addr" type="text" maxlength="200"></div>
+      <div><button class="btn pri" type="submit">Добавить точку</button></div></form>`}</section>`;
+  $('#brf')?.addEventListener('submit', async e => {
+    e.preventDefault(); fieldErrors($('#brf'), {}); const b = $('button', e.target); busy(b, true);
+    try { await api('POST', '/branches', Object.fromEntries(new FormData(e.target))); S.branches = null; toast('Точка добавлена', 'good'); route(); }
+    catch (x) { busy(b, false); fieldErrors($('#brf'), x.fields); toast(errMsg(x), 'bad'); }
+  });
+  view().onclick = e => {
+    const ed = e.target.closest('[data-edit]'); if (!ed) return;
+    const br = list.find(x => x.id === ed.dataset.edit);
+    modal({ title: 'Точка', body: `<div class="fld"><label for="eb-n">Название</label><input id="eb-n" type="text" maxlength="60" value="${esc(br.name)}"></div><div class="fld"><label for="eb-a">Адрес</label><input id="eb-a" type="text" maxlength="200" value="${esc(br.addr)}"></div><div class="errtxt" id="merr" role="alert"></div>`,
+      actions: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'pri', stay: true, onClick: async close => { try { await api('PATCH', '/branches/' + br.id, { name: $('#eb-n').value, addr: $('#eb-a').value }); close(); S.branches = null; toast('Сохранено', 'good'); route(); } catch (x) { $('#merr').textContent = errMsg(x); return false; } } }] });
+  };
+};
+
 /* ---------- касса: поступления за день, отметка о чеке, сверка с отчётом кассы студии ---------- */
 const addDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 pages.cash = async (_, my) => {
   const day = S.cashDay && S.cashDay <= S.today ? S.cashDay : S.today;
-  const r = await api('GET', '/cash?day=' + day); if (stale(my)) return;
+  const r = await api('GET', '/cash?day=' + day + brQ()); if (stale(my)) return;
   const time = at => new Date(at).toLocaleTimeString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   const methods = [...new Set([...r.methods, ...Object.keys(r.totals)])];
   const cl = r.closing?.sums || {};
@@ -1618,12 +1689,12 @@ pages.cash = async (_, my) => {
   view().innerHTML = pageHead('Касса', 'Деньги по заказам за день. Чек выбивает ваша касса — здесь отмечаете, что он выбит, и сверяете день с отчётом кассы.') +
     `<div class="row wrap" style="gap:10px;margin-bottom:14px">${monthNav(fmtDay(day), mv => { S.cashDay = addDay(day, mv) > S.today ? S.today : addDay(day, mv); route(); })}${day !== S.today ? '<button class="btn ghost sm" id="c-today">Сегодня</button>' : ''}</div>` +
     `<div class="kpis small3">${kpi('Получено за день', money(r.total))}${kpi('Без отметки о чеке', r.no_receipt ? money(r.no_receipt_sum) : 'нет', r.no_receipt ? `${r.no_receipt} опл.` : '', r.no_receipt ? 'is-due' : '')}${kpi('Сверка с кассой', r.closing ? (off ? 'расхождение' : 'сходится') : 'не сделана', '', off ? 'is-due' : '')}</div>` +
-    `<section class="card"><h2>Сверка с отчётом кассы</h2><p class="muted small" style="margin-bottom:10px">Внесите суммы из Z-отчёта кассы или выписки Kaspi по способам оплаты. Пустое поле не сверяется.</p>
+    (multi() && !S.branch ? `<section class="card"><h2>Сверка с отчётом кассы</h2><div class="alert warn" style="margin:0"><b>У каждой точки своя касса</b>Выберите точку в меню, чтобы сверить её отчёт. Ниже — поступления всех точек.</div></section>` : `<section class="card"><h2>Сверка с отчётом кассы</h2><p class="muted small" style="margin-bottom:10px">Внесите суммы из Z-отчёта кассы или выписки Kaspi по способам оплаты. Пустое поле не сверяется.</p>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Способ</th><th>По заказам</th><th>В отчёте кассы, ₸</th><th>Разница</th></tr></thead><tbody>
       ${methods.map(m => `<tr><td>${esc(m)}</td><td>${money(r.totals[m] || 0)}</td><td><input class="c-sum" data-m="${esc(m)}" type="number" min="0" step="100" inputmode="numeric" value="${cl[m] ?? ''}" aria-label="${esc(m)}: сумма в отчёте кассы" ${r.methods.includes(m) ? '' : 'disabled'}></td>${diffCell(m)}</tr>`).join('')}
       </tbody></table></div>
       <div class="row wrap" style="gap:10px;margin-top:12px"><input id="c-note" type="text" maxlength="300" placeholder="Комментарий, например «Z-отчёт №12»" aria-label="Комментарий к сверке" value="${esc(r.closing?.note || '')}" style="flex:1;min-width:200px"><button class="btn primary" id="c-save">${r.closing ? 'Обновить сверку' : 'Сохранить сверку'}</button></div>
-      ${r.closing ? `<p class="muted small" style="margin-top:8px">Сверку сохранил(а) ${esc(r.closing.actor_name)} · ${fmtWhen(r.closing.at)}</p>` : ''}</section>` +
+      ${r.closing ? `<p class="muted small" style="margin-top:8px">Сверку сохранил(а) ${esc(r.closing.actor_name)} · ${fmtWhen(r.closing.at)}</p>` : ''}</section>`) +
     `<section class="card"><h2>Поступления</h2>${r.items.length ? `<div class="tbl-wrap"><table class="tbl c-pays"><thead><tr><th>Время</th><th>Заказ</th><th>Сумма</th><th>Способ</th><th>Принял</th><th>Чек</th></tr></thead><tbody>
       ${r.items.map(p => `<tr><td>${time(p.at)}</td><td><a href="#order/${p.order_id}">№${p.number}</a> <span class="muted small">${esc(p.customer_name)}</span></td><td class="${p.amount < 0 ? 'neg' : ''}"><b>${signMoney(p.amount)}</b></td><td>${esc(p.method || 'не указан')}</td><td class="small">${esc(p.actor_name || (p.legacy ? '—' : 'Kaspi'))}</td><td>${rcpt(p)}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="empty"><b>За этот день оплат нет</b><p class="muted">Поступление появляется само, когда в заказе меняется «Внесено»: при создании, кнопкой «Принять оплату» или из Kaspi.</p></div>`}</section>`;
@@ -1632,12 +1703,12 @@ pages.cash = async (_, my) => {
     b.disabled = true;
     try { await api('PATCH', '/payments/' + b.dataset.rc, { receipt: b.dataset.v ? '' : 'выбит' }); route(); } catch (e) { b.disabled = false; toast(errMsg(e), 'bad'); }
   });
-  $('#c-save').onclick = async () => {
+  if ($('#c-save')) $('#c-save').onclick = async () => {
     const sums = {}; let bad = false;
     $$('.c-sum').forEach(i => { if (i.disabled || i.value === '') return; const v = Number(i.value); if (!Number.isInteger(v) || v < 0) bad = true; else sums[i.dataset.m] = v; });
     if (bad) return toast('Суммы — целые числа в тенге, не меньше нуля', 'bad');
     const b = $('#c-save'); b.disabled = true;
-    try { await api('PUT', '/cash/closing', { day, sums, note: $('#c-note').value.trim() }); toast('Сверка сохранена'); route(); } catch (e) { b.disabled = false; toast(errMsg(e), 'bad'); }
+    try { await api('PUT', '/cash/closing', { day, sums, note: $('#c-note').value.trim(), branch_id: S.branch || undefined }); toast('Сверка сохранена'); route(); } catch (e) { b.disabled = false; toast(errMsg(e), 'bad'); }
   };
 };
 
@@ -1659,6 +1730,7 @@ const RIGHTS = [
   ['Назначать и менять директора', 0, 1, 0],
   ['Финансы, зарплата, налоги, отчёты', 0, 1, 0],
   ['Список каналов заказа', 0, 1, 0],
+  ['Точки: добавлять, привязывать сотрудников, сводка по точкам', 0, 1, 0],
 ];
 pages.roles = async () => {
   const cell = v => v === 1 ? '<span class="yes" aria-label="да">✓</span>' : v === 0 ? '<span class="no" aria-label="нет">—</span>' : `<span class="opt">${v}</span>`;
@@ -1676,7 +1748,9 @@ pages.team = async (_, my) => {
       : `<div class="row wrap role-ctl">${u.id === S.user.id ? `<span class="badge ${{ manager: 'b-new', director: 'b-delivery', florist: 'b-ready' }[u.role]}">${ROLE_RU[u.role]}</span>`
         : `<select data-setrole="${u.id}" aria-label="Роль: ${esc(u.name)}">${['florist', 'manager', ...(iAmDir ? ['director'] : [])].map(k => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE_RU[k]}</option>`).join('')}</select>`}
         ${u.role !== 'florist' ? `<label class="chk-inline"><input type="checkbox" data-also="${u.id}" ${u.also_florist ? 'checked' : ''}> ещё и флорист</label>` : ''}</div>`;
-    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div></div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
+    const brCtl = u => !multi() ? '' : u.role === 'director' ? '<span class="muted small">все точки</span>'
+      : iAmDir && !ro ? `<select data-setbr="${u.id}" aria-label="Точка: ${esc(u.name)}">${brOptions(u.branch_id || '', true)}</select>` : `<span class="muted small">${u.branch_id ? esc(brName(u.branch_id)) : 'все точки'}</span>`;
+    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div>${multi() ? `<div class="row wrap" style="margin-top:6px;gap:6px;align-items:center">${icon('pin')}${brCtl(u)}</div>` : ''}</div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
       <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
       <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select></div>
       <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
@@ -1691,7 +1765,9 @@ pages.team = async (_, my) => {
       } catch (x) { toast(errMsg(x), 'bad'); }
       await draw();
     };
-    view().onchange = e => {
+    view().onchange = async e => {
+      const sb = e.target.closest('select[data-setbr]');
+      if (sb) { try { await api('POST', `/team/${sb.dataset.setbr}/branch`, { branch_id: sb.value || null }); toast(sb.value ? `Сотрудник видит только точку «${brName(sb.value)}»` : 'Сотрудник видит все точки', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } await draw(); return; }
       const r1 = e.target.closest('select[data-setrole]'), a = e.target.closest('input[data-also]');
       if (r1) setRoles(r1.dataset.setrole, { role: r1.value });
       if (a) setRoles(a.dataset.also, { also_florist: a.checked });

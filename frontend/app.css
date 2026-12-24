@@ -544,3 +544,18 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .ph-add svg{width:22px;height:22px}
 .ph-big{display:block;max-width:100%;max-height:65vh;margin:0 auto;border-radius:12px}
 @media (max-width:600px){.ph-th,.ph-add{width:calc((100% - 20px)/3);height:auto;aspect-ratio:1}}
+
+/* точки студии */
+.br-pick{display:flex;align-items:center;gap:6px;margin:0 0 14px;padding:6px 10px;border:1px solid var(--line,#e4ded5);border-radius:10px;background:#fff;color:var(--ink,#1d2b24);font-size:14px}
+.br-pick svg{width:18px;height:18px;flex:none;color:var(--green2,#2d6a50)}
+.br-pick select{border:0;background:transparent;font:inherit;font-weight:600;padding:4px 0;min-height:36px;width:100%;min-width:0}
+.br-pick.fixed{font-weight:600}
+.mobbar .br-pick{margin:0 0 0 auto;padding:2px 8px;max-width:46vw}
+.mobbar .br-pick select{min-height:40px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.br-line{display:flex;align-items:center;gap:6px;margin:0 0 12px;color:var(--muted,#6b6b6b);font-size:14px;flex-wrap:wrap}
+.br-line svg{width:16px;height:16px}
+.br-fld{margin-bottom:14px}
+.badge.b-br{background:#eef2f7;color:#34495e}
+.linkbtn{border:0;background:none;padding:0;color:var(--green2,#2d6a50);text-decoration:underline;cursor:pointer;font:inherit;min-height:32px}
+.br-tbl tfoot th{border-top:2px solid var(--line,#e4ded5)}
