@@ -28,6 +28,7 @@ COST = {
     "/api/clients": 2,
     "/api/stock/moves": 2,
     "/api/orders/parse": 2,
+    "POST /api/orders/{id}/photos": 5,  # загрузка фото (ключ с методом: просмотр списка — обычный)
 }
 ALL_ORDERS_COST = 5  # GET /api/orders?date=all
 FREE = {"/api/health"}  # проверки доступности Render не считаем
@@ -38,7 +39,7 @@ def cost(method: str, path: str, query: dict) -> int:
         return 0
     if method == "GET" and path == "/api/orders" and query.get("date") == "all":
         return ALL_ORDERS_COST
-    return COST.get(path, 1)
+    return COST.get(f"{method} {path}") or COST.get(path, 1)
 
 
 class Limiter:

@@ -74,7 +74,7 @@ class _SaSession(Session):
             raise DbUnavailable(str(e.orig)) from e
 
 
-STATEMENT_TIMEOUT_MS = os.environ.get("STATEMENT_TIMEOUT_MS", "8000")
+STATEMENT_TIMEOUT_MS = os.environ.get("STATEMENT_TIMEOUT_MS", "5000")
 
 
 class SaDatabase(Database):
@@ -92,7 +92,7 @@ class SaDatabase(Database):
         # idle_in_transaction: оборванная на полпути транзакция не держит блокировки
         self.engine = create_async_engine(url, pool_size=8, max_overflow=8, pool_pre_ping=True, pool_timeout=8, pool_recycle=1800,
                                           connect_args={"server_settings": {"statement_timeout": STATEMENT_TIMEOUT_MS,
-                                                                             "idle_in_transaction_session_timeout": "20000"}})
+                                                                             "idle_in_transaction_session_timeout": "10000"}})
 
     @contextlib.asynccontextmanager
     async def session(self, tenant_id):

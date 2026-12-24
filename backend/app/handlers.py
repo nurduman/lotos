@@ -46,14 +46,15 @@ class Route:
     fn: object
     roles: tuple | None
     auth: bool
+    raw: int = 0  # >0: тело — двоичные данные (фото) не больше raw байт, в c.body["_raw"]
 
 
 ROUTES: list[Route] = []
 
 
-def route(method, path, roles=None, auth=True):
+def route(method, path, roles=None, auth=True, raw=0):
     def deco(fn):
-        ROUTES.append(Route(method, path, fn, roles, auth))
+        ROUTES.append(Route(method, path, fn, roles, auth, raw))
         return fn
     return deco
 
@@ -137,7 +138,7 @@ async def health(c: Ctx):
 async def config(c: Ctx):
     return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "pay_methods": rules.PAY_METHODS,
             "delivery": rules.DELIVERY, "statuses": rules.STATUS_RU,
-            "today": c.today.isoformat()}
+            "today": c.today.isoformat(), "photos": bool(c.settings.photo_dir)}
 
 
 # ---------------- вход ----------------
@@ -285,7 +286,8 @@ async def orders_list(c: Ctx):
         raise ApiError(422, "validation", "Неизвестный канал", {"channel": "?"})
     rows = await repo.list_orders(c.s, date=date_val, overdue_before=overdue, q=(q.get("q") or "").strip()[:100] or None,
                                   channel=channel, status=q.get("status") or None, changed=q.get("changed") == "1",
-                                  florist=c.user["role"] == "florist" or (q.get("queue") == "1" and "florist" in c.user["roles"]))
+                                  florist=c.user["role"] == "florist" or (q.get("queue") == "1" and "florist" in c.user["roles"]),
+                                  branch=branch_scope(c, q.get("branch")))
     out = []
     for o in rows:
         v = order_view(o, c.user["role"])
@@ -333,7 +335,7 @@ async def orders_dups(c: Ctx):
     return {"duplicates": [{"id": o["id"], "number": o["number"], "name": o["name"], "due_time": o["due_time"], "addr": o["addr"]} for o in dups]}
 
 
-async def _resolve_lines(c: Ctx, clean: dict, errors: dict) -> None:
+async def _resolve_lines(c: Ctx, clean: dict, errors: dict, branch=None) -> None:
     """Подставляет в строки состава название, единицу и цену со склада студии. Чужие и удалённые позиции — ошибка."""
     if "lines" not in clean or "lines" in errors:
         return
@@ -343,6 +345,9 @@ async def _resolve_lines(c: Ctx, clean: dict, errors: dict) -> None:
         it = stock.get(x["item_id"])
         if not it:
             errors["lines"] = "Позиции нет на складе — выберите из списка"
+            return
+        if branch is not None and it["branch_id"] and it["branch_id"] != branch:
+            errors["lines"] = f"«{it['name']}» — со склада другой точки. Выберите позицию склада этой точки"
             return
         out.append({"item_id": it["id"], "name": it["name"], "unit": it["unit"], "qty": x["qty"], "price": it["price"], "kind": it["kind"]})
     clean["lines"] = out
@@ -358,7 +363,9 @@ async def _send(c: Ctx, o: dict, text: str):
 @route("POST", "/api/orders", roles=MANAGER)
 async def orders_create(c: Ctx):
     clean, errors = rules.validate_order(c.body, c.today, channels=await studio_channels(c))
-    await _resolve_lines(c, clean, errors)
+    from .handlers_branches import check_branch, main_branch
+    clean["branch_id"] = await check_branch(c, c.body.get("branch_id"))
+    await _resolve_lines(c, clean, errors, clean["branch_id"] or await main_branch(c))
     errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
     bonus = _bonus_field(c, errors)
     if errors:
@@ -412,9 +419,24 @@ async def _measure_create(c: Ctx, oid: str, clean: dict):
 
 async def _load(c: Ctx, oid: str, lock=False) -> dict:
     o = await repo.get_order(c.s, uuid_ok(oid), lock=lock)
-    if not o:
+    if not o or not branch_allows(c, o.get("branch_id")):
         raise ApiError(404, "not_found", "Заказ не найден")
     return o
+
+
+# ---------------- точки студии ----------------
+def branch_scope(c: Ctx, requested: str | None = None) -> str | None:
+    """Точка, которой ограничен запрос: у сотрудника, привязанного к точке, — всегда его точка (выбор в интерфейсе не важен);
+    у остальных — выбранная в интерфейсе или None (все точки)."""
+    fixed = c.user.get("branch_id") if c.user else None
+    if fixed:
+        return fixed
+    return uuid_ok(requested) if requested else None
+
+
+def branch_allows(c: Ctx, branch_id) -> bool:
+    fixed = c.user.get("branch_id") if c.user else None
+    return not fixed or not branch_id or branch_id == fixed
 
 
 @route("GET", "/api/orders/{id}", roles=ANY)
@@ -463,7 +485,7 @@ async def order_patch(c: Ctx):
         raise ApiError(409, "closed", "Заказ закрыт, редактировать нельзя" + (" — можно только отметить оплату" if o["status"] == "done" else ""))
     clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True,
                                          channels=await studio_channels(c) + [o["channel"]])
-    await _resolve_lines(c, clean, errors)
+    await _resolve_lines(c, clean, errors, o.get("branch_id"))
     if "items" not in errors and not clean.get("items", o["items"]) and not clean.get("lines", o["lines"]):
         errors["items"] = "Укажите состав букета"
     if clean.get("delivery") == "delivery" and not clean.get("addr", o["addr"]) and "addr" not in errors:
@@ -760,7 +782,7 @@ async def client_patch(c: Ctx):
 # ---------------- склад ----------------
 @route("GET", "/api/stock", roles=ANY)
 async def stock_list(c: Ctx):
-    return {"items": await repo.list_stock(c.s)}
+    return {"items": await repo.list_stock(c.s, branch_scope(c, c.query.get("branch")))}
 
 
 @route("POST", "/api/stock", roles=MANAGER)
@@ -776,7 +798,8 @@ async def stock_add(c: Ctx):
     unit = (str(c.body.get("unit") or "шт").strip() or "шт")[:10]
     price, kind = _price(c), _kind(c.body.get("kind") or "flower")
     try:
-        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price, kind)
+        from .handlers_branches import check_branch
+        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price, kind, await check_branch(c, c.body.get("branch_id")))
     except Conflict:
         raise ApiError(409, "exists", "Такая позиция уже есть на складе", {"name": "Уже есть"})
     return 201, {"item": item}
@@ -807,6 +830,9 @@ STOCK_KINDS = {"flower": "Цветы", "material": "Материалы"}
 async def stock_set_price(c: Ctx):
     price = _price(c) if "price" in c.body else None
     kind = _kind(c.body["kind"]) if "kind" in c.body else None
+    it = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
+    if it and not branch_allows(c, it["branch_id"]):
+        raise ApiError(404, "not_found", "Позиция не найдена")
     row = await repo.set_stock_item(c.s, uuid_ok(c.params["id"]), price, kind)
     if not row:
         raise ApiError(404, "not_found", "Позиция не найдена")
@@ -826,6 +852,9 @@ def _qty(c: Ctx) -> int:
 @route("POST", "/api/stock/{id}/receive", roles=MANAGER)
 async def stock_receive(c: Ctx):
     q = _qty(c)
+    it = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
+    if it and not branch_allows(c, it["branch_id"]):
+        raise ApiError(404, "not_found", "Позиция не найдена")
     row = await repo.stock_change(c.s, c.tid, c.user, uuid_ok(c.params["id"]), q, "receive", str(c.body.get("reason") or "Приход")[:100])
     if not row:
         raise ApiError(404, "not_found", "Позиция не найдена")
@@ -841,6 +870,8 @@ async def stock_receive_batch(c: Ctx):
     if not isinstance(rows, list) or not isinstance(new_rows, list) or len(rows) + len(new_rows) > 300:
         raise ApiError(422, "validation", "Неверный формат накладной")
     reason = (str(c.body.get("reason") or "").strip() or "Приход по накладной")[:100]
+    from .handlers_branches import check_branch
+    branch = await check_branch(c, c.body.get("branch_id"))
     errors, qty_by_id = {}, {}
     for i, r in enumerate(rows):
         if not isinstance(r, dict):
@@ -876,11 +907,13 @@ async def stock_receive_batch(c: Ctx):
     if set(qty_by_id) - found:
         raise ApiError(404, "not_found", "Некоторых позиций уже нет на складе — обновите страницу")
     for iid in sorted(qty_by_id):  # один порядок блокировок — без взаимных ожиданий с параллельной сборкой
-        await repo.stock_item(c.s, iid, lock=True)
+        it = await repo.stock_item(c.s, iid, lock=True)
+        if it and not branch_allows(c, it["branch_id"]):
+            raise ApiError(404, "not_found", "Позиция не найдена")
         await repo.stock_change(c.s, c.tid, c.user, iid, qty_by_id[iid], "receive", reason)
     for n in clean_new:
         try:
-            item = await repo.add_stock_item(c.s, c.tid, n["name"], n["unit"], 0, 0, n["price"], n["kind"])
+            item = await repo.add_stock_item(c.s, c.tid, n["name"], n["unit"], 0, 0, n["price"], n["kind"], branch)
         except Conflict:
             raise ApiError(409, "exists", f"«{n['name']}» уже есть на складе — укажите количество в его строке", {"new": n["name"]})
         await repo.stock_change(c.s, c.tid, c.user, item["id"], n["qty"], "receive", reason)
@@ -896,7 +929,7 @@ async def stock_writeoff(c: Ctx):
     if not reason:
         raise ApiError(422, "validation", "Укажите причину списания", {"reason": "Обязательное поле"})
     item = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
-    if not item:
+    if not item or not branch_allows(c, item["branch_id"]):
         raise ApiError(404, "not_found", "Позиция не найдена")
     row = await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", reason)
     if not row:
@@ -906,7 +939,7 @@ async def stock_writeoff(c: Ctx):
 
 @route("GET", "/api/stock/moves", roles=ANY)
 async def stock_moves(c: Ctx):
-    return {"moves": await repo.stock_moves(c.s, 80)}
+    return {"moves": await repo.stock_moves(c.s, 80, branch_scope(c, c.query.get("branch")))}
 
 
 # ---------------- команда ----------------

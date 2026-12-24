@@ -137,7 +137,7 @@ with sync_playwright() as p:
     dr = b.new_page(viewport={"width": 1366, "height": 900}); watch(dr, errs)
     demo(dr, "director")
     dr.goto(BASE + "/#roles"); dr.wait_for_selector(".rights")
-    check("страница «Роли и права»: таблица прав", dr.locator(".rights tbody tr").count() == 10)
+    check("страница «Роли и права»: таблица прав", dr.locator(".rights tbody tr").count() == 12)
     dr.screenshot(path=f"{OUT}/roles.png", full_page=True)
     dr.goto(BASE + "/#channels"); dr.wait_for_selector(".chan-list")
     check("каналы в демо — только чтение", not dr.query_selector("#chsave") and "не меняется" in dr.inner_text("#view"))

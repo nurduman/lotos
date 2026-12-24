@@ -1,0 +1,87 @@
+# Выкатка на свой сервер (deploy/README.md). Запускается вручную: Actions → «Выкатка на сервер» → Run workflow.
+# Собирает образ, проверяет его, отправляет на сервер по SSH и перезапускает приложение. Перед заменой — свежая копия базы.
+# Секреты репозитория (Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST — адрес сервера; DEPLOY_USER — пользователь; DEPLOY_SSH_KEY — закрытый ключ (только для выкатки);
+#   DEPLOY_KNOWN_HOSTS — строка из `ssh-keyscan -t ed25519 <адрес>` (защита от подмены сервера).
+name: Выкатка на сервер
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ветка или тег"
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Сборка образа
+        run: |
+          tag=$(git rev-parse --short HEAD)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          docker build -t "lotos-app:$tag" .
+          docker save "lotos-app:$tag" | gzip > image.tar.gz
+          ls -lh image.tar.gz
+
+      - name: Ключ SSH
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+
+      - name: Отправка на сервер
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh_="ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes"
+          rsync -az --delete --exclude .env -e "$ssh_" deploy/ "$USER@$HOST:lotos/deploy/"
+          rsync -az -e "$ssh_" image.tar.gz "$USER@$HOST:lotos/image.tar.gz"
+
+      - name: Перезапуск
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes "$USER@$HOST" TAG="$TAG" 'bash -s' <<'EOF'
+          set -euo pipefail
+          cd ~/lotos
+          gunzip -c image.tar.gz | docker load
+          cd deploy
+          prev=$(grep -s '^APP_TAG=' .env | cut -d= -f2 || true)
+          docker compose exec -T backup bash /scripts/backup.sh now || echo "копия перед выкаткой не удалась"
+          sed -i '/^APP_TAG=/d' .env && echo "APP_TAG=$TAG" >> .env
+          docker compose up -d --no-build
+          for i in $(seq 1 40); do
+            s=$(docker inspect -f '{{.State.Health.Status}}' lotos-app-1 2>/dev/null || true)
+            [ "$s" = healthy ] && { echo "версия $TAG работает"; docker image prune -f >/dev/null; exit 0; }
+            sleep 3
+          done
+          echo "версия $TAG не поднялась — возвращаю $prev"; docker compose logs --tail 80 app
+          if [ -n "$prev" ]; then sed -i '/^APP_TAG=/d' .env && echo "APP_TAG=$prev" >> .env && docker compose up -d --no-build; fi
+          exit 1
+          EOF
+
+      - name: Проверка снаружи
+        env:
+          URL: ${{ vars.DEPLOY_URL }}
+        if: env.URL != ''
+        run: curl -sf --max-time 20 "$URL/api/health"

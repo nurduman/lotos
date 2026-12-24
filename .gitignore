@@ -6,3 +6,4 @@ e2e/shots/
 
 # снимки и скриншоты Playwright MCP
 .playwright-mcp/
+deploy/.env
