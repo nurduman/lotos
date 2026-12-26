@@ -18,7 +18,7 @@ OPEN_STATUSES = ("new", "assembling", "ready", "delivery")
 LABELS = {
     "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
-    "items": "Состав", "pack": "Упаковка", "services": "Услуги", "card": "Открытка", "comment": "Комментарий",
+    "items": "Состав", "pack": "Упаковка", "pack_price": "Упаковка, ₸", "services": "Услуги", "card": "Открытка", "comment": "Комментарий",
     "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
     "bonus_used": "Оплачено бонусами",
 }
@@ -53,10 +53,17 @@ def parse_date(raw: str) -> date | None:
 
 
 def parse_time(raw: str) -> str | None:
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", (raw or "").strip())
-    if not m:
+    """«15:30», «15.30», «1530», «930», «18» → «ЧЧ:ММ». Так время набирают цифрами с телефонной клавиатуры."""
+    raw = (raw or "").strip()
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", raw)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+    elif re.fullmatch(r"\d{1,2}", raw):
+        h, mi = int(raw), 0
+    elif re.fullmatch(r"\d{3,4}", raw):
+        h, mi = int(raw[:-2]), int(raw[-2:])
+    else:
         return None
-    h, mi = int(m.group(1)), int(m.group(2))
     if h > 23 or mi > 59:
         return None
     return f"{h:02d}:{mi:02d}"
@@ -164,11 +171,12 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
             errors["pay_method"] = "Неизвестный способ оплаты"
         else:
             clean["pay_method"] = data["pay_method"]
-    for k, msg in (("price", "Сумма — целое число в тенге"), ("paid", "Внесённая сумма — целое число в тенге")):
+    for k, msg in (("price", "Сумма — целое число в тенге"), ("paid", "Внесённая сумма — целое число в тенге"),
+                   ("pack_price", "Упаковка — целое число в тенге")):
         if has(k):
             try:
                 p = int(str(data[k]).replace(" ", "").replace("\u00a0", "") or 0)
-                if p < 0 or p > 100_000_000:
+                if p < 0 or p > (1_000_000 if k == "pack_price" else 100_000_000):
                     raise ValueError
                 clean[k] = p
             except Exception:
@@ -286,6 +294,24 @@ def lines_total(lines) -> int:
     """Цена букета по цветам: цены склада, зафиксированные при сохранении заказа (тенге, целое).
     Материалы (упаковка, лента, коробка) списываются со склада, но в цену не входят — решение владельца студии."""
     return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (lines or []) if x.get("kind") != "material")
+
+
+PACK_TIERS = [500, 1000, 1500, 2000, 3000]  # уровни упаковки, ₸ — по отзыву флориста 26.12
+
+
+def calc_price(lines, pack_price) -> int:
+    """Расчётная цена букета: цветы по ценам склада + упаковка. С ней сравнивают цену продажи."""
+    return lines_total(lines) + int(pack_price or 0)
+
+
+def price_note(sale: int, calc: int) -> str:
+    """«Цена 35 000 ₸ вместо расчётной 38 500 ₸ (скидка 9,1 %)» — для истории заказа; пусто, если цена расчётная."""
+    x = price_vs_lines(sale, calc)
+    if not x or not x["diff"]:
+        return ""
+    t = lambda n: f"{n:,}".replace(",", "\u00a0") + " ₸"
+    pct = str(abs(x["pct"])).replace(".", ",").removesuffix(",0")
+    return f"Цена {t(sale)} вместо расчётной {t(calc)} ({'наценка +' if x['diff'] > 0 else 'скидка −'}{pct} %)"
 
 
 def clean_channels(raw) -> tuple[list[str] | None, str | None]:
@@ -562,7 +588,7 @@ def florist_checks(o: dict) -> list[str]:
     """Проверка флориста перед «Собран» — только то, что есть в этом заказе.
     Открытку подписывает и вкладывает менеджер при передаче курьеру, поэтому её здесь нет."""
     checks = ["Состав и количество совпадают с заказом"]
-    if (o.get("pack") or "").strip() or any(x.get("kind") == "material" for x in o.get("lines") or []):
+    if (o.get("pack") or "").strip() or o.get("pack_price") or any(x.get("kind") == "material" for x in o.get("lines") or []):
         checks.append("Упаковка и материалы как в заказе")
     checks.append("Цветы свежие, без повреждений")
     return checks

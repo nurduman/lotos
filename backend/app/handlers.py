@@ -89,13 +89,14 @@ def order_view(o: dict, role: str) -> dict:
     if role == "florist":
         # флористу не нужны деньги и контакты; адрес и получатель — только как «доставка/самовывоз» и имя для открытки
         for k in ("phone", "addr", "addr_parts", "price", "pay", "paid", "pay_method", "recipient_phone", "channel", "client_id", "recipient_id", "created_at",
-                  "bonus_used", "bonus_accrued"):
+                  "bonus_used", "bonus_accrued", "pack_price"):
             o.pop(k, None)
         o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
     else:
         o["lines_total"] = rules.lines_total(o.get("lines"))
-        # цена продажи (до оплаты бонусами) против суммы по составу: наценка или скидка
-        o["price_vs_lines"] = rules.price_vs_lines((o.get("price") or 0) + (o.get("bonus_used") or 0), o["lines_total"])
+        o["calc_price"] = rules.calc_price(o.get("lines"), o.get("pack_price"))
+        # цена продажи (до оплаты бонусами) против расчётной (цветы + упаковка): наценка или скидка
+        o["price_vs_lines"] = rules.price_vs_lines((o.get("price") or 0) + (o.get("bonus_used") or 0), o["calc_price"])
     return o
 
 
@@ -138,7 +139,7 @@ async def health(c: Ctx):
 async def config(c: Ctx):
     return {"demo": c.settings.demo_mode, "channels": rules.CHANNELS, "pays": rules.PAYS, "pay_methods": rules.PAY_METHODS,
             "delivery": rules.DELIVERY, "statuses": rules.STATUS_RU,
-            "today": c.today.isoformat(), "photos": bool(c.settings.photo_dir)}
+            "today": c.today.isoformat(), "photos": bool(c.settings.photo_dir), "pack_tiers": rules.PACK_TIERS}
 
 
 # ---------------- вход ----------------
@@ -392,7 +393,8 @@ async def orders_create(c: Ctx):
     oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     if bonus:
         await repo.add_bonus(c.s, c.tid, c.user, client_id, -bonus, "redeem", "Оплата заказа бонусами", oid)
-    await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})", rev=1)
+    note = rules.price_note(clean.get("price", 0) + bonus, rules.calc_price(clean.get("lines"), clean.get("pack_price"))) if "price" in clean else ""
+    await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})" + (f". {note}" if note else ""), rev=1)
     o = await repo.get_order(c.s, oid)
     if c.body.get("send"):
         await _send(c, o, "Отправлен флористу")
@@ -837,7 +839,7 @@ async def stock_add(c: Ctx):
     price, kind = _price(c), _kind(c.body.get("kind") or "flower")
     try:
         from .handlers_branches import check_branch
-        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price, kind, await check_branch(c, c.body.get("branch_id")))
+        item = await repo.add_stock_item(c.s, c.tid, name, unit, qty, mn, price, kind, await check_branch(c, c.body.get("branch_id")), _aliases(c) or "")
     except Conflict:
         raise ApiError(409, "exists", "Такая позиция уже есть на складе", {"name": "Уже есть"})
     return 201, {"item": item}
@@ -855,6 +857,17 @@ def _price(c: Ctx) -> int:
         raise ApiError(422, "validation", "Цена — целое число в тенге", {"price": "Введите целое число от 0"})
 
 
+def _aliases(c: Ctx) -> str | None:
+    """Другие названия позиции для поиска в заказе: «диантус, carnation». До 200 символов, через запятую."""
+    if "aliases" not in c.body:
+        return None
+    parts = [p.strip() for p in str(c.body.get("aliases") or "").replace(";", ",").split(",")]
+    v = ", ".join(p for p in parts if p)
+    if len(v) > 200:
+        raise ApiError(422, "validation", "Другие названия — до 200 символов", {"aliases": "Слишком длинно"})
+    return v
+
+
 def _kind(v) -> str:
     if v not in STOCK_KINDS:
         raise ApiError(422, "validation", "Тип позиции: цветы или материалы", {"kind": "Выберите тип"})
@@ -868,10 +881,11 @@ STOCK_KINDS = {"flower": "Цветы", "material": "Материалы"}
 async def stock_set_price(c: Ctx):
     price = _price(c) if "price" in c.body else None
     kind = _kind(c.body["kind"]) if "kind" in c.body else None
+    aliases = _aliases(c)
     it = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
     if it and not branch_allows(c, it["branch_id"]):
         raise ApiError(404, "not_found", "Позиция не найдена")
-    row = await repo.set_stock_item(c.s, uuid_ok(c.params["id"]), price, kind)
+    row = await repo.set_stock_item(c.s, uuid_ok(c.params["id"]), price, kind, aliases)
     if not row:
         raise ApiError(404, "not_found", "Позиция не найдена")
     return {"item": row}
