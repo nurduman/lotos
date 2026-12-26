@@ -600,18 +600,23 @@ async def order_complete(c: Ctx):
 async def _write_off_lines(c: Ctx, o: dict) -> str:
     """Списывает цветы и материалы заказа со склада один раз. Если на складе меньше, чем в заказе, списывает
     сколько есть и пишет в журнал заказа, чего не хватило, — менеджер поправит остаток вручную."""
-    short = []
+    short, minus = [], []
+    neg = await repo.allow_negative(c.s, c.tid)  # студия разрешила минус: списываем полностью, накладная потом погасит
     # позиции блокируются по порядку id: два заказа с одинаковыми цветами не ждут друг друга по кругу
     for x in sorted(o["lines"], key=lambda x: str(x["item_id"])):
         item = await repo.stock_item(c.s, x["item_id"], lock=True)
         if not item:
             short.append(f"{x['name']} (удалена со склада)")
             continue
-        q = min(int(x["qty"]), item["qty"])
-        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}", o["id"]):
+        q = int(x["qty"]) if neg else min(int(x["qty"]), max(item["qty"], 0))
+        if q > 0 and not await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", f"Заказ №{o['number']}", o["id"], allow_negative=neg):
             raise RuntimeError("остаток изменился под блокировкой")  # не должно случиться; откатываем весь «Букет собран»
         if q < int(x["qty"]):
             short.append(f"{x['name']} — не хватило {int(x['qty']) - q} {x.get('unit', '')}".strip())
+        elif item["qty"] - q < 0:
+            minus.append(f"{x['name']} {item['qty'] - q}")
+    if minus:
+        return ". Списано со склада; ушло в минус: " + ", ".join(minus)
     return ". Списано со склада" + (f"; не хватило: {', '.join(short)}" if short else "")
 
 
@@ -820,9 +825,19 @@ async def client_patch(c: Ctx):
 
 
 # ---------------- склад ----------------
+async def _stock_view(c: Ctx, branch=None) -> list[dict]:
+    """Список склада для роли: флорист не видит цен продажи и закупки."""
+    items = await repo.list_stock(c.s, branch)
+    if c.user["role"] == "florist":
+        for i in items:
+            i.pop("price", None)
+            i.pop("last_cost", None)
+    return items
+
+
 @route("GET", "/api/stock", roles=ANY)
 async def stock_list(c: Ctx):
-    return {"items": await repo.list_stock(c.s, branch_scope(c, c.query.get("branch")))}
+    return {"items": await _stock_view(c, branch_scope(c, c.query.get("branch"))), "allow_negative": await repo.allow_negative(c.s, c.tid)}
 
 
 @route("POST", "/api/stock", roles=MANAGER)
@@ -915,16 +930,46 @@ async def stock_receive(c: Ctx):
     return {"item": row}
 
 
+def _money_cell(v, lo=0, hi=10_000_000):
+    """Цена из строки документа: пусто — None, иначе целые тенге в пределах [lo, hi]; ошибка — ValueError."""
+    if v is None or str(v).strip() == "":
+        return None
+    n = int(str(v).replace(" ", "").replace("\u00a0", ""))
+    if n < lo or n > hi:
+        raise ValueError
+    return n
+
+
+def _idem(c: Ctx):
+    k = str(c.body.get("idem") or "").strip()
+    if k and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", k):
+        raise ApiError(422, "validation", "Неверный ключ повтора")
+    return k or None
+
+
 @route("POST", "/api/stock/receive-batch", roles=MANAGER)
 async def stock_receive_batch(c: Ctx):
-    """Приход по накладной одним действием: количества по многим позициям (и новые позиции) — всё или ничего."""
+    """Приход по накладной (PRD-1): в строке — пришло, закупочная цена за единицу и, если меняется, новая продажная цена.
+    Итог = сумма строк, считается здесь заново (цифрам из браузера не доверяем); сверяется с суммой документа.
+    Всё или ничего; повтор с тем же ключом (двойной клик, обрыв связи) не проводит накладную второй раз."""
+    from .domain import finance as fin
     rows, new_rows = c.body.get("rows"), c.body.get("new") or []
     if not isinstance(rows, list) or not isinstance(new_rows, list) or len(rows) + len(new_rows) > 300:
         raise ApiError(422, "validation", "Неверный формат накладной")
-    reason = (str(c.body.get("reason") or "").strip() or "Приход по накладной")[:100]
+    number = str(c.body.get("number") or "").strip()[:40]
+    supplier = str(c.body.get("supplier") or "").strip()[:80]
+    legacy = str(c.body.get("reason") or "").strip()  # старый клиент присылал поставщика или номер одной строкой
+    account = str(c.body.get("account") or fin.ACCOUNTS[0])
+    if account not in fin.ACCOUNTS:
+        raise ApiError(422, "validation", "Выберите способ оплаты из списка", {"account": "Нет такого способа"})
+    if number:
+        reason = f"Накладная №{number}" + (f", {supplier}" if supplier else "")
+    else:
+        reason = f"Накладная: {supplier}" if supplier else legacy or "Приход по накладной"
+    reason, supplier = reason[:100], supplier or legacy[:80]
     from .handlers_branches import check_branch
     branch = await check_branch(c, c.body.get("branch_id"))
-    errors, qty_by_id = {}, {}
+    errors, lines = {}, []
     for i, r in enumerate(rows):
         if not isinstance(r, dict):
             raise ApiError(422, "validation", "Неверный формат накладной")
@@ -935,43 +980,138 @@ async def stock_receive_batch(c: Ctx):
         except Exception:
             errors[f"rows.{i}"] = "Количество — целое число больше нуля"
             continue
-        iid = uuid_ok(str(r.get("item_id") or ""))
-        qty_by_id[iid] = qty_by_id.get(iid, 0) + q
+        try:
+            cost, price = _money_cell(r.get("cost")), _money_cell(r.get("price"))
+        except Exception:
+            errors[f"rows.{i}"] = "Цена — целое число от 0 до 10 000 000"
+            continue
+        lines.append({"id": uuid_ok(str(r.get("item_id") or "")), "qty": q, "cost": cost, "price": price})
     clean_new = []
     for i, r in enumerate(new_rows):
         name = str((r or {}).get("name") or "").strip()[:80]
         try:
-            q, p = int(r.get("qty")), int(str(r.get("price") or 0).replace(" ", "") or 0)
-            if q <= 0 or q > 100000 or p < 0 or p > 10_000_000:
+            q, p = int(r.get("qty")), _money_cell(r.get("price")) or 0
+            cost = _money_cell(r.get("cost"))
+            if q <= 0 or q > 100000:
                 raise ValueError
         except Exception:
-            errors[f"new.{i}"] = "Количество больше нуля, цена — целое число от 0"
+            errors[f"new.{i}"] = "Количество больше нуля, цены — целые числа от 0"
             continue
         if not name:
             errors[f"new.{i}"] = "Укажите название"
             continue
-        clean_new.append({"name": name, "qty": q, "price": p, "unit": (str(r.get("unit") or "шт").strip() or "шт")[:10], "kind": _kind(r.get("kind") or "flower")})
+        clean_new.append({"name": name, "qty": q, "price": p, "cost": cost, "unit": (str(r.get("unit") or "шт").strip() or "шт")[:10], "kind": _kind(r.get("kind") or "flower")})
+    try:
+        doc_total = _money_cell(c.body.get("doc_total", c.body.get("cost")), 1, 1_000_000_000)
+    except Exception:
+        errors["doc_total"] = "Сумма — целое число больше нуля"
+        doc_total = None
     if errors:
         raise ApiError(422, "validation", "Проверьте строки накладной", errors)
-    if not qty_by_id and not clean_new:
+    if not lines and not clean_new:
         raise ApiError(422, "validation", "Укажите количество хотя бы у одной позиции")
-    found = {r["id"] for r in await repo.stock_by_ids(c.s, list(qty_by_id))}
-    if set(qty_by_id) - found:
+    total = sum(x["qty"] * x["cost"] for x in lines + clean_new if x["cost"] is not None)
+    if total > 1_000_000_000:
+        raise ApiError(422, "validation", "Сумма накладной больше 1 000 000 000 ₸ — проверьте цены")
+    if total and doc_total is not None and doc_total != total and c.body.get("doc_ok") is not True:
+        raise ApiError(409, "doc_mismatch", f"Сумма строк {total:,} ₸ не совпадает с суммой по документу {doc_total:,} ₸".replace(",", " "),
+                       extra={"total": total, "doc_total": doc_total, "diff": total - doc_total})
+    ids = {x["id"] for x in lines}
+    found = {r["id"] for r in await repo.stock_by_ids(c.s, list(ids))}
+    if ids - found:
         raise ApiError(404, "not_found", "Некоторых позиций уже нет на складе — обновите страницу")
-    for iid in sorted(qty_by_id):  # один порядок блокировок — без взаимных ожиданий с параллельной сборкой
+    doc = await repo.add_stock_doc(c.s, c.tid, c.user, kind="receipt", lines=len(lines) + len(clean_new), number=number, supplier=supplier,
+                                   reason=reason, total=total, doc_total=doc_total, account=account, branch=branch, idem=_idem(c))
+    if doc is None:  # этот документ уже проведён — повтор не меняет остатки и расходы
+        return {"received": 0, "duplicate": True, "items": await repo.list_stock(c.s)}
+    for iid in sorted(ids):  # один порядок блокировок — без взаимных ожиданий с параллельной сборкой
         it = await repo.stock_item(c.s, iid, lock=True)
         if it and not branch_allows(c, it["branch_id"]):
             raise ApiError(404, "not_found", "Позиция не найдена")
-        await repo.stock_change(c.s, c.tid, c.user, iid, qty_by_id[iid], "receive", reason)
+    for x in lines:
+        await repo.stock_change(c.s, c.tid, c.user, x["id"], x["qty"], "receive", reason, doc_id=doc["id"], unit_cost=x["cost"])
+        if x["cost"] is not None:
+            await repo.set_last_cost(c.s, x["id"], x["cost"])
+        if x["price"] is not None:
+            await repo.set_stock_item(c.s, x["id"], price=x["price"])
     for n in clean_new:
         try:
             item = await repo.add_stock_item(c.s, c.tid, n["name"], n["unit"], 0, 0, n["price"], n["kind"], branch)
         except Conflict:
             raise ApiError(409, "exists", f"«{n['name']}» уже есть на складе — укажите количество в его строке", {"new": n["name"]})
-        await repo.stock_change(c.s, c.tid, c.user, item["id"], n["qty"], "receive", reason)
-    from .handlers_fin import stock_purchase_total  # сумма накладной — один расход
-    await stock_purchase_total(c, reason, len(qty_by_id) + len(clean_new), c.body.get("cost"))
-    return {"received": len(qty_by_id) + len(clean_new), "items": await repo.list_stock(c.s)}
+        await repo.stock_change(c.s, c.tid, c.user, item["id"], n["qty"], "receive", reason, doc_id=doc["id"], unit_cost=n["cost"])
+        if n["cost"] is not None:
+            await repo.set_last_cost(c.s, item["id"], n["cost"])
+    from .handlers_fin import stock_purchase_total  # итог накладной — один расход (без цен в строках — сумма документа, как раньше)
+    await stock_purchase_total(c, reason, len(lines) + len(clean_new), total or doc_total, account, doc["id"])
+    return {"received": len(lines) + len(clean_new), "total": total, "doc_id": doc["id"], "items": await repo.list_stock(c.s)}
+
+
+@route("POST", "/api/stock/writeoff-batch", roles=ANY)
+async def stock_writeoff_batch(c: Ctx):
+    """Акт списания (PRD-2): много позиций, одна причина, всё или ничего. Сумма потерь — по последней закупочной цене."""
+    rows = c.body.get("rows")
+    if not isinstance(rows, list) or not rows or len(rows) > 300:
+        raise ApiError(422, "validation", "Добавьте в акт хотя бы одну позицию")
+    reason = str(c.body.get("reason") or "").strip()[:60]
+    note = str(c.body.get("note") or "").strip()[:200]
+    if not reason:
+        raise ApiError(422, "validation", "Укажите причину списания", {"reason": "Обязательное поле"})
+    errors, qty_by_id = {}, {}
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            raise ApiError(422, "validation", "Неверный формат акта")
+        try:
+            q = int(r.get("qty"))
+            if q <= 0 or q > 100000:
+                raise ValueError
+        except Exception:
+            errors[f"rows.{i}"] = "Количество — целое число больше нуля"
+            continue
+        iid = uuid_ok(str(r.get("item_id") or ""))
+        qty_by_id[iid] = qty_by_id.get(iid, 0) + q
+    if errors:
+        raise ApiError(422, "validation", "Проверьте строки акта", errors)
+    cost = {r["id"]: r["last_cost"] or 0 for r in await repo.stock_by_ids(c.s, list(qty_by_id))}
+    if set(qty_by_id) - set(cost):
+        raise ApiError(404, "not_found", "Некоторых позиций уже нет на складе — обновите страницу")
+    loss = sum(q * cost[iid] for iid, q in qty_by_id.items())  # сумма потерь по последней закупочной цене, целые ₸
+    neg = await repo.allow_negative(c.s, c.tid)
+    doc = await repo.add_stock_doc(c.s, c.tid, c.user, kind="writeoff", lines=len(qty_by_id), reason=reason, note=note, idem=_idem(c),
+                                   total=min(loss, 1_000_000_000), branch=c.user.get("branch_id"))
+    if doc is None:
+        return {"written_off": 0, "duplicate": True, "items": await _stock_view(c)}
+    short = {}
+    for iid in sorted(qty_by_id):
+        it = await repo.stock_item(c.s, iid, lock=True)
+        if not it or not branch_allows(c, it["branch_id"]):
+            raise ApiError(404, "not_found", "Позиция не найдена")
+        if not neg and qty_by_id[iid] > it["qty"]:
+            short[iid] = f"На складе только {it['qty']} {it['unit']}"
+    if short:  # ничего не списываем; строки с нехваткой подсвечиваются
+        fields = {f"rows.{i}": short[uuid_ok(str(r.get('item_id')))] for i, r in enumerate(rows) if uuid_ok(str(r.get("item_id"))) in short}
+        raise ApiError(422, "insufficient", "Нельзя списать больше, чем есть на складе", fields)
+    why = f"Акт списания: {reason}" + (f" ({note})" if note else "")
+    for iid, q in qty_by_id.items():
+        await repo.stock_change(c.s, c.tid, c.user, iid, -q, "writeoff", why[:100], doc_id=doc["id"], unit_cost=cost[iid] or None, allow_negative=neg)
+    return {"written_off": len(qty_by_id), "doc_id": doc["id"], "items": await _stock_view(c),
+            **({"loss": loss} if c.user["role"] != "florist" else {})}  # сумма потерь — по закупочным ценам, флористу не нужна
+
+
+@route("GET", "/api/stock/docs", roles=MANAGER)
+async def stock_docs(c: Ctx):
+    """Журнал накладных и актов списания: суммы закупа видят только менеджер и директор."""
+    return {"docs": await repo.stock_docs(c.s, 50, branch_scope(c, c.query.get("branch")))}
+
+
+@route("PATCH", "/api/settings/stock", roles=DIRECTOR)
+async def stock_settings(c: Ctx):
+    v = c.body.get("allow_negative")
+    if not isinstance(v, bool):
+        raise ApiError(422, "validation", "Неверное значение настройки")
+    await deny_in_demo(c, "менять настройки склада")
+    await repo.set_allow_negative(c.s, c.tid, v)
+    return {"allow_negative": v}
 
 
 @route("POST", "/api/stock/{id}/writeoff", roles=ANY)
@@ -983,7 +1123,7 @@ async def stock_writeoff(c: Ctx):
     item = await repo.stock_item(c.s, uuid_ok(c.params["id"]))
     if not item or not branch_allows(c, item["branch_id"]):
         raise ApiError(404, "not_found", "Позиция не найдена")
-    row = await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", reason)
+    row = await repo.stock_change(c.s, c.tid, c.user, item["id"], -q, "writeoff", reason, allow_negative=await repo.allow_negative(c.s, c.tid))
     if not row:
         raise ApiError(409, "insufficient", f"На складе только {item['qty']}, списать {q} нельзя")
     return {"item": row}

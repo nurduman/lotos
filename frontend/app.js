@@ -9,8 +9,8 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
-const FLORIST_PAGES = ['assembly', 'work', 'stock', 'more'];
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'writeoff', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
+const FLORIST_PAGES = ['assembly', 'work', 'stock', 'writeoff', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES, 'branches'];
 const PAGES_BY_ROLE = { manager: MANAGER_PAGES, florist: FLORIST_PAGES, director: DIRECTOR_PAGES };
@@ -549,11 +549,17 @@ function findStock(list, q) {
     return [nm.startsWith(ws[0]) ? 0 : ` ${nm}`.includes(` ${ws[0]}`) ? 1 : nm.includes(ws[0]) ? 2 : 3, s];
   }).filter(Boolean).sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name, 'ru')).map(x => x[1]);
 }
-function bindLines(form, saved = []) {
+/* Свободно = остаток − резерв (открытые заказы, ещё не списанные со склада). Свой заказ при правке не считается чужим резервом */
+const freeOf = (it, own = 0) => (it.free ?? it.qty) + own;
+const shortText = (it, qty, own = 0) => qty > it.qty ? `На складе только ${it.qty} ${esc(it.unit)}`
+  : qty > freeOf(it, own) ? `Свободно только ${Math.max(0, freeOf(it, own))} из ${it.qty} ${esc(it.unit)}: остальное обещано в другие заказы. Сохранить можно` : '';
+function bindLines(form, saved = [], reserving = false) {
   const hidden = $('[data-f=lines]', form), sumEl = $('#lines-sum', form), price = $('#f-price', form), hint = $('#price-hint', form);
   const boxes = { flower: $('#lines-box', form), material: $('#mat-box', form) };
   let stock = [], rows = JSON.parse(hidden.value || '[]'), loaded = false;
   const named = Object.fromEntries((saved || []).map(x => [x.item_id, x]));
+  const own = {}; if (reserving) for (const x of saved || []) own[x.item_id] = (own[x.item_id] || 0) + (+x.qty || 0);
+  const warnOf = r => { const it = item(r.item_id); return it && r.qty ? shortText(it, r.qty, own[it.id]) : ''; };
   const item = id => stock.find(i => i.id === id);
   const kindOf = r => item(r.item_id)?.kind || named[r.item_id]?.kind || r.kind || 'flower';
   const nameOf = r => item(r.item_id)?.name || named[r.item_id]?.name || '';
@@ -566,12 +572,12 @@ function bindLines(form, saved = []) {
   let auto = !price.value || (+price.value || 0) + bonus() === calc(), fromPct = false, following = false;
   const fire = el => el.dispatchEvent(new Event('input', { bubbles: true }));
   const rowHtml = (r, i) => {
-    const it = item(r.item_id), gone = r.item_id && !it && loaded, short = it && r.qty > it.qty, k = kindOf(r), what = k === 'flower' ? 'Цветок' : 'Материал';
+    const it = item(r.item_id), gone = r.item_id && !it && loaded, short = warnOf(r), k = kindOf(r), what = k === 'flower' ? 'Цветок' : 'Материал';
     return `<div class="line" data-i="${i}"><div class="pick"><input data-li="item" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="pk-${i}" aria-label="${what} ${i + 1}"
         placeholder="${k === 'flower' ? 'Начните вводить: роза, гвоздика…' : 'Лента, бумага, коробка…'}" data-picked="${r.item_id ? 1 : ''}" value="${esc(r.item_id ? nameOf(r) : r.q || '')}" autocomplete="off"><ul class="pick-list hide" id="pk-${i}" role="listbox" aria-label="${what}: найдено на складе"></ul></div>
       <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="${esc(it?.unit || 'шт')}">
       <span class="line-sum">${k === 'flower' && it?.price && r.qty ? money(it.price * r.qty) : ''}</span><button type="button" class="btn sm ghost" data-li="del" aria-label="Убрать позицию">×</button>
-      ${gone ? '<div class="line-warn">Этой позиции больше нет на складе — выберите другую</div>' : !r.item_id && r.q ? '<div class="line-warn">Выберите позицию из списка</div>' : short ? `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>` : ''}</div>`;
+      ${gone ? '<div class="line-warn">Этой позиции больше нет на складе — выберите другую</div>' : !r.item_id && r.q ? '<div class="line-warn">Выберите позицию из списка</div>' : short ? `<div class="line-warn">${short}</div>` : ''}</div>`;
   };
   const draw = () => {
     for (const k of ['flower', 'material']) boxes[k].innerHTML = rows.map((r, i) => (kindOf(r) === k ? rowHtml(r, i) : '')).join('');
@@ -619,7 +625,7 @@ function bindLines(form, saved = []) {
     const ql = normQ(q).split(/[\s,]+/).filter(Boolean);
     l.innerHTML = !loaded ? '<li class="none">Склад загружается…</li>' : found.length ? found.map((s, n) => {
       const byAlias = ql.length && !ql.every(w => normQ(s.name).includes(w)) && s.aliases;
-      return `<li role="option" id="pk-${i}-${n}" data-n="${n}" aria-selected="${n === active}"><b>${esc(s.name)}${byAlias ? `<small>также: ${esc(s.aliases)}</small>` : ''}</b><span>${s.qty > 0 ? `${s.qty} ${esc(s.unit)}` : 'нет в наличии'}${k === 'flower' && s.price ? ` · ${money(s.price)}` : ''}</span></li>`;
+      return `<li role="option" id="pk-${i}-${n}" data-n="${n}" aria-selected="${n === active}"><b>${esc(s.name)}${byAlias ? `<small>также: ${esc(s.aliases)}</small>` : ''}</b><span>${s.qty > 0 ? (s.reserved ? `свободно ${Math.max(0, freeOf(s, own[s.id]))} из ${s.qty} ${esc(s.unit)}` : `${s.qty} ${esc(s.unit)}`) : 'нет в наличии'}${k === 'flower' && s.price ? ` · ${money(s.price)}` : ''}</span></li>`;
     }).join('') : `<li class="none">Ничего не нашли${q ? ` по «${esc(q)}»` : ''}. Добавьте позицию на складе или опишите букет текстом</li>`;
     l.classList.remove('hide'); inp.setAttribute('aria-expanded', 'true');
     if (active >= 0) inp.setAttribute('aria-activedescendant', `pk-${i}-${active}`); else inp.removeAttribute('aria-activedescendant');
@@ -646,7 +652,7 @@ function bindLines(form, saved = []) {
     const it = item(rows[i].item_id);
     $('.line-sum', line).textContent = kindOf(rows[i]) === 'flower' && it?.price && rows[i].qty ? money(it.price * rows[i].qty) : '';
     $('.line-warn', line)?.remove();
-    if (it && rows[i].qty > it.qty) line.insertAdjacentHTML('beforeend', `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>`);
+    const w = warnOf(rows[i]); if (w) line.insertAdjacentHTML('beforeend', `<div class="line-warn">${w}</div>`);
     sync();
   };
   const onKey = e => {
@@ -748,13 +754,13 @@ function bindLoyalty(form) {
   });
   if (phone.value) look();
 }
-function bindOrderForm(root, saved) {
+function bindOrderForm(root, saved, reserving = false) {
   const form = $('#form', root);
   const fb = $('#f-branch', root);
   if (fb) fb.onchange = () => { form.dataset.branch = fb.value; form.dispatchEvent(new Event('branch:changed')); toast(`Склад точки «${brName(fb.value)}»: состав выберите заново`); };
   bindDays(root);
   bindPack(form);
-  bindLines(form, saved);
+  bindLines(form, saved, reserving);
   bindAddr(form);
   bindLoyalty(form);
   const pressed = name => $(`[data-seg="${name}"] [aria-pressed="true"]`, form)?.dataset.val;
@@ -1343,7 +1349,7 @@ pages.order = async (id, my) => {
       ${notifyable ? `<label class="chk on" style="margin-top:6px"><input type="checkbox" id="notify" checked><span>Сразу сообщить флористу об изменениях<br><span class="muted small">Он увидит, что поменялось, и подтвердит прочтение</span></span></label>` : ''}
       <div id="stale"></div>
       <div class="form-actions"><button class="btn pri grow" id="save">Сохранить</button><button class="btn" id="cancel">Отмена</button></div>`;
-    const of = bindOrderForm($('#details'), o.lines);
+    const of = bindOrderForm($('#details'), o.lines, ['new', 'assembling'].includes(o.status) && !o.stock_done);
     const formId = newId(); watchStart($('#details'), $('#form'), 'edit', formId);
     /* Отправляем только изменённые поля и версию, с которой начали (base_rev): чужие правки не затираются */
     let baseRev = o.rev, baseline = collectOrder($('#details'));
@@ -1623,18 +1629,34 @@ const WRITEOFF = ['Увяли', 'Сломаны при сборке', 'Брак 
 const KINDS = [['flower', 'Цветы и зелень', 'из их цен считается цена букета'], ['material', 'Материалы', 'упаковка, ленты, коробки — списываются, в цену букета не входят']];
 const kindSelect = (id, v = 'flower') => `<div class="seg" role="radiogroup" aria-label="Тип позиции">${KINDS.map(([k, t]) => `<label class="seg-o"><input type="radio" name="${id}" value="${k}" ${v === k ? 'checked' : ''}> ${k === 'flower' ? 'Цветы' : 'Материалы'}</label>`).join('')}</div>`;
 pages.stock = async (_, my) => {
-  const isM = isMgr(); let items = [];
-  view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', isM ? '<a class="btn pri" href="#receive">Приход по накладной</a><button class="btn" id="addItem">+ Позиция</button>' : '') + `<div id="list">${skeleton(4)}</div><details style="margin-top:16px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>`;
+  const isM = isMgr(), isD = S.user.role === 'director'; let items = [], neg = false;
+  view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', (isM ? '<a class="btn pri" href="#receive">Приход по накладной</a>' : '') + '<a class="btn" href="#writeoff">Акт списания</a>' + (isM ? '<button class="btn" id="addItem">+ Позиция</button>' : ''))
+    + `<div id="list">${skeleton(4)}</div>${isM ? '<details style="margin-top:16px" id="docsBox"><summary class="muted">Накладные и акты списания</summary><div id="docs" style="margin-top:10px"></div></details>' : ''}
+    <details style="margin-top:12px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>
+    ${isD ? '<div class="card neg-set"><label class="chk"><input type="checkbox" id="negOk"> <span><b>Разрешить минус по складу</b><span class="muted small">Если цветы продали раньше, чем провели накладную: сборка спишет всё, остаток уйдёт в минус (виден красным), накладная его погасит. По умолчанию выключено.</span></span></label></div>' : ''}`;
   const draw = () => {
-    const low = items.filter(i => i.low).length;
-    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div>${i.aliases ? `<div class="muted small">также: ${esc(i.aliases)}</div>` : ''}<div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}` : ''}</div></div>
-      <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
+    const low = items.filter(i => i.low).length, minus = items.filter(i => i.qty < 0).length;
+    if ($('#negOk')) $('#negOk').checked = neg;
+    $('#list').innerHTML = items.length ? `${minus ? `<div class="alert bad"><b>В минусе: ${minus}</b>Цветы продали раньше накладной — проведите приход, чтобы погасить минус.</div>` : ''}${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card st-list" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div>${i.aliases ? `<div class="muted small">также: ${esc(i.aliases)}</div>` : ''}<div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}${i.last_cost ? ` · закупка ${money(i.last_cost)}` : ''}` : ''}</div></div>
+      <div class="st-qty"><b class="${i.qty < 0 ? 'neg' : ''}">${i.qty}</b> <span class="muted">${esc(i.unit)}</span>${i.reserved ? `<span class="st-res">в резерве ${i.reserved} · <b class="${i.free < 0 ? 'neg' : ''}">свободно ${i.free}</b></span>` : ''}</div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
       : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
   };
-  const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; draw(); };
+  const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; neg = !!r.allow_negative; draw(); };
+  $('#negOk')?.addEventListener('change', async e => {
+    const v = e.target.checked;
+    try { await api('PATCH', '/settings/stock', { allow_negative: v }); neg = v; toast(v ? 'Минус по складу разрешён' : 'Минус по складу выключен', 'good'); }
+    catch (err) { e.target.checked = !v; toast(errMsg(err), 'bad'); }
+  });
+  const loadDocs = async () => {
+    const r = await api('GET', '/stock/docs' + brQ('?'));
+    $('#docs').innerHTML = r.docs.length ? `<div class="card" style="padding:4px 18px">${r.docs.map(d => `<div class="list-row"><div class="grow"><b>${d.kind === 'receipt' ? `Накладная${d.number ? ' №' + esc(d.number) : ''}${d.supplier ? ' · ' + esc(d.supplier) : ''}` : `Акт списания · ${esc(d.reason)}`}</b>
+      <div class="muted small">${d.lines} ${plural(d.lines, 'позиция', 'позиции', 'позиций')} · ${esc(d.actor_name)}${d.account ? ' · ' + esc(d.account) : ''}${d.note ? ' · ' + esc(d.note) : ''}</div></div>
+      <div style="text-align:right">${d.total ? `<b>${money(d.total)}</b>${d.kind === 'writeoff' ? '<div class="muted small">потери по закупке</div>' : ''}` : '<span class="muted small">без цен</span>'}${d.doc_total != null && d.doc_total !== d.total && d.total ? `<div class="small neg">по документу ${money(d.doc_total)}</div>` : ''}<div class="muted small">${fmtWhen(d.at)}</div></div></div>`).join('')}</div>` : '<p class="muted">Документов пока нет</p>';
+  };
+  if ($('#docsBox')) $('#docsBox').ontoggle = e => { if (e.target.open) loadDocs().catch(x => toast(errMsg(x), 'bad')); };
   const op = (kind, item) => modal({
     title: `${kind === 'off' ? 'Списание' : 'Приход'}: ${item.name}`,
-    body: `<div class="fld"><label for="qty">Количество (${esc(item.unit)})</label><input id="qty" type="number" min="1" inputmode="numeric" placeholder="${kind === 'off' ? `не больше ${item.qty}` : '10'}"></div>
+    body: `<div class="fld"><label for="qty">Количество (${esc(item.unit)})</label><input id="qty" type="number" min="1" inputmode="numeric" placeholder="${kind === 'off' ? (neg ? 'можно уйти в минус' : `не больше ${item.qty}`) : '10'}"></div>
       ${kind === 'off' ? '' : `<div class="fld"><label for="cost">Сумма закупа, ₸ (необязательно)</label><input id="cost" type="number" min="0" step="500" inputmode="numeric" placeholder="0"><div class="hint">Если указать, закуп сразу попадёт в расходы студии</div></div>`}<div class="fld"><label for="why">${kind === 'off' ? 'Причина' : 'Комментарий'}</label>${kind === 'off' ? `<select id="why">${WRITEOFF.map(w => `<option>${w}</option>`).join('')}</select>` : '<input id="why" type="text" placeholder="Поставка">'}</div><div class="errtxt" id="merr" role="alert"></div>`,
     actions: [{ label: 'Отмена' }, { label: kind === 'off' ? 'Списать' : 'Принять', cls: 'pri', stay: true, onClick: async close => {
       const qty = parseInt($('#qty').value, 10);
@@ -1651,64 +1673,147 @@ pages.stock = async (_, my) => {
   S.pollFn = load; startPoll(load, 15000); await load();
 };
 
-/* Приход по накладной: все позиции склада таблицей — вписали количества (Enter — следующая строка), сохранили одним разом.
-   Новые цветы — строками внизу. Ничего не проводится частично: ошибка в строке — подсветка, остатки не меняются. */
+/* Приход по накладной (PRD-1): в строке — пришло, закупка за единицу, сумма строки и продажная цена (текущая видна серым:
+   не трогали — остаётся). Итог складывается сам и сверяется с суммой по документу. Всё или ничего; повтор не проведёт дважды. */
+const ACCOUNTS = ['Наличные', 'Kaspi', 'Расчётный счёт'];
+const numIn = (attrs, v, ph, label) => `<input type="number" min="0" inputmode="numeric" ${attrs} value="${v ?? ''}" placeholder="${ph}" aria-label="${esc(label)}">`;
 pages.receive = async (_, my) => {
   const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return;
   let items = r.items, q = '', extra = [];
-  const qty = {}, dirty = () => Object.values(qty).some(v => v > 0) || extra.some(x => x.name || x.qty);
-  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Приход по накладной', 'Впишите количество у пришедших позиций и сохраните всё разом')}
-    <div class="card rcv-head"><div class="grid2"><div class="fld"><label for="rc-why">Поставщик или № накладной</label><input id="rc-why" type="text" maxlength="80" placeholder="Например: Голландия, накладная 17"></div>
-      <div class="fld"><label for="rc-cost">Сумма накладной, ₸ (необязательно)</label><input id="rc-cost" type="number" min="0" step="500" inputmode="numeric" placeholder="0"><div class="hint">Попадёт в расходы «Закуп цветов» одной строкой</div></div></div>
+  const idem = newId(), qty = {}, cost = {}, sale = {};
+  const dirty = () => Object.values(qty).some(v => v > 0) || extra.some(x => x.name || x.qty);
+  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Приход по накладной', 'Пришло, закупка и продажа — в одной строке. Итог посчитается сам')}
+    <div class="card rcv-head"><div class="rcv-hgrid"><div class="fld"><label for="rc-num">№ накладной</label><input id="rc-num" type="text" maxlength="40" placeholder="17"></div>
+      <div class="fld"><label for="rc-why">Поставщик</label><input id="rc-why" type="text" maxlength="80" placeholder="Голландия"></div>
+      <div class="fld"><label for="rc-acc">Оплата</label><select id="rc-acc">${ACCOUNTS.map(a => `<option>${a}</option>`).join('')}</select></div>
+      <div class="fld"><label for="rc-cost">Сумма по документу, ₸</label><input id="rc-cost" type="number" min="0" step="1" inputmode="numeric" placeholder="необязательно"><div class="hint">Сверим с итогом по строкам</div></div></div>
       <input class="search" type="search" id="rc-q" placeholder="Найти позицию: роза, эвкалипт…" aria-label="Найти позицию"></div>
     <div id="rc-list"></div>
     <div class="card"><h2>Новые позиции</h2><p class="muted small">Если в накладной есть то, чего ещё нет на складе.</p><div id="rc-new"></div><button type="button" class="btn sm" id="rc-add">+ Новая позиция</button></div>
-    ${multi() ? `<p class="br-line">${icon('pin')}Приход на склад точки: <b>${S.branch ? esc(brName(S.branch)) : 'выберите точку в меню'}</b></p>` : ''}<div class="sticky-cta rcv-cta"><span id="rc-sum" class="muted"></span><button class="btn pri big" id="rc-save">Провести приход</button></div><div class="errtxt" id="rc-err" role="alert"></div>`;
-  const paintSum = () => {
+    ${multi() ? `<p class="br-line">${icon('pin')}Приход на склад точки: <b>${S.branch ? esc(brName(S.branch)) : 'выберите точку в меню'}</b></p>` : ''}<div class="sticky-cta rcv-cta"><span id="rc-sum" class="muted" aria-live="polite"></span><button class="btn pri big" id="rc-save">Провести приход</button></div><div class="errtxt" id="rc-err" role="alert"></div>`;
+  const lineSum = id => (qty[id] > 0 && cost[id] != null ? qty[id] * cost[id] : 0);
+  const totals = () => {
     const n = Object.values(qty).filter(v => v > 0).length + extra.filter(x => x.name && x.qty > 0).length;
-    $('#rc-sum').textContent = n ? `Позиций в приходе: ${n}` : 'Впишите количество хотя бы у одной позиции';
+    const t = Object.keys(qty).reduce((a, id) => a + lineSum(id), 0) + extra.reduce((a, x) => a + (x.qty > 0 && x.cost ? x.qty * x.cost : 0), 0);
+    const doc = parseInt($('#rc-cost').value, 10) || 0;
+    return { n, t, doc, diff: t && doc ? t - doc : 0 };
+  };
+  const paintSum = () => {
+    const { n, t, doc, diff } = totals();
+    $('#rc-sum').innerHTML = !n ? 'Впишите количество хотя бы у одной позиции'
+      : `Позиций в приходе: ${n}${t ? ` · итог <b>${money(t)}</b>` : doc ? ` · сумма ${money(doc)}` : ''}${diff ? ` <span class="rc-diff">расходится с документом на ${money(Math.abs(diff))}</span>` : t && doc ? ' <span class="rc-ok">совпадает с документом</span>' : ''}`;
     $('#rc-save').disabled = !n || (multi() && !S.branch);
   };
+  const rowHtml = i => `<div class="rcv-row ${qty[i.id] > 0 ? 'on' : ''}" data-id="${i.id}"><span class="rcv-name">${esc(i.name)}<span class="muted small">сейчас ${i.qty} ${esc(i.unit)}</span></span>
+    <span class="rcv-c" data-l="Пришло, ${esc(i.unit)}">${numIn(`max="100000" data-q="${i.id}"`, qty[i.id] || '', '0', `Пришло: ${i.name}`)}</span>
+    <span class="rcv-c" data-l="Закупка за ${esc(i.unit)}, ₸">${numIn(`max="10000000" data-c="${i.id}"`, cost[i.id], i.last_cost || '—', `Закупочная цена: ${i.name}`)}</span>
+    <span class="rcv-c rcv-s" data-l="Сумма" data-s="${i.id}">${lineSum(i.id) ? money(lineSum(i.id)) : '—'}</span>
+    <span class="rcv-c" data-l="Продажа за ${esc(i.unit)}, ₸">${numIn(`max="10000000" data-p="${i.id}" class="${sale[i.id] != null ? 'chg' : ''}"`, sale[i.id], i.price || '—', `Продажная цена: ${i.name}, сейчас ${i.price || 0}`)}</span></div>`;
   const drawList = () => {
-    const f = items.filter(i => !q || i.name.toLowerCase().includes(q));
-    $('#rc-list').innerHTML = KINDS.map(([k, title]) => { const g = f.filter(i => (i.kind || 'flower') === k); return g.length ? `<div class="card rcv"><h2>${title}</h2><div class="rcv-grid">${g.map(i => `<label class="rcv-row ${qty[i.id] > 0 ? 'on' : ''}" data-id="${i.id}"><span class="rcv-name">${esc(i.name)}<span class="muted small">сейчас ${i.qty} ${esc(i.unit)}</span></span><span class="rcv-in"><input type="number" min="0" max="100000" inputmode="numeric" data-q="${i.id}" value="${qty[i.id] || ''}" placeholder="0" aria-label="Пришло: ${esc(i.name)}"><span class="muted small">${esc(i.unit)}</span></span></label>`).join('')}</div></div>` : ''; }).join('')
+    const f = q ? findStock(items, q) : items;
+    $('#rc-list').innerHTML = KINDS.map(([k, title]) => { const g = f.filter(i => (i.kind || 'flower') === k); return g.length ? `<div class="card rcv"><h2>${title}</h2>
+      <div class="rcv-row rcv-th" aria-hidden="true"><span>Позиция</span><span>Пришло</span><span>Закупка за ед.</span><span>Сумма</span><span>Продажа за ед.</span></div>${g.map(rowHtml).join('')}</div>` : ''; }).join('')
       || '<div class="card empty"><b>Ничего не найдено</b>Добавьте позицию ниже, в «Новые позиции».</div>';
   };
   const drawNew = () => {
     $('#rc-new').innerHTML = extra.map((x, i) => `<div class="rcv-newrow" data-n="${i}"><input type="text" maxlength="80" data-nf="name" value="${esc(x.name)}" placeholder="Название" aria-label="Название новой позиции">
       <input type="number" min="1" inputmode="numeric" data-nf="qty" value="${x.qty || ''}" placeholder="Кол-во" aria-label="Количество"><input type="text" maxlength="10" data-nf="unit" value="${esc(x.unit)}" aria-label="Единица">
-      <input type="number" min="0" step="100" inputmode="numeric" data-nf="price" value="${x.price || ''}" placeholder="Цена, ₸" aria-label="Цена продажи за единицу">
+      <input type="number" min="0" inputmode="numeric" data-nf="cost" value="${x.cost || ''}" placeholder="Закупка, ₸" aria-label="Закупочная цена за единицу">
+      <input type="number" min="0" step="100" inputmode="numeric" data-nf="price" value="${x.price || ''}" placeholder="Продажа, ₸" aria-label="Цена продажи за единицу">
       <select data-nf="kind" aria-label="Тип"><option value="flower" ${x.kind === 'flower' ? 'selected' : ''}>Цветы</option><option value="material" ${x.kind === 'material' ? 'selected' : ''}>Материалы</option></select>
       <button type="button" class="btn sm ghost" data-ndel="${i}" aria-label="Убрать строку">×</button><div class="errtxt" data-nerr="${i}"></div></div>`).join('');
   };
-  $('#rc-q').oninput = e => { q = e.target.value.trim().toLowerCase(); drawList(); };
-  $('#rc-list').addEventListener('input', e => { const id = e.target.dataset.q; if (!id) return; qty[id] = Math.max(0, parseInt(e.target.value, 10) || 0); e.target.closest('.rcv-row').classList.toggle('on', qty[id] > 0); paintSum(); });
-  // Enter — к следующему полю, как в таблице
-  $('#rc-list').addEventListener('keydown', e => { if (e.key !== 'Enter' || !e.target.dataset.q) return; e.preventDefault(); const all = $$('[data-q]'), i = all.indexOf(e.target); (all[i + 1] || $('#rc-save')).focus(); all[i + 1]?.select?.(); });
-  $('#rc-new').addEventListener('input', e => { const row = e.target.closest('[data-n]'); if (!row) return; const x = extra[+row.dataset.n], f = e.target.dataset.nf; x[f] = ['qty', 'price'].includes(f) ? (parseInt(e.target.value, 10) || 0) : e.target.value; paintSum(); });
+  const num = v => (String(v).trim() === '' ? undefined : Math.max(0, parseInt(v, 10) || 0));
+  $('#rc-q').oninput = e => { q = e.target.value.trim(); drawList(); };
+  $('#rc-cost').oninput = paintSum;
+  $('#rc-list').addEventListener('input', e => {
+    const t = e.target, id = t.dataset.q || t.dataset.c || t.dataset.p; if (!id) return;
+    if (t.dataset.q) { qty[id] = num(t.value) || 0; t.closest('.rcv-row').classList.toggle('on', qty[id] > 0); }
+    if (t.dataset.c) { const v = num(t.value); if (v === undefined) delete cost[id]; else cost[id] = v; }
+    if (t.dataset.p) { const v = num(t.value); if (v === undefined) delete sale[id]; else sale[id] = v; t.classList.toggle('chg', v !== undefined); }
+    const cell = $(`[data-s="${id}"]`); if (cell) cell.textContent = lineSum(id) ? money(lineSum(id)) : '—';
+    paintSum();
+  });
+  // Enter — к следующей строке в той же колонке, как в таблице
+  $('#rc-list').addEventListener('keydown', e => {
+    const t = e.target, col = t.dataset.q ? 'q' : t.dataset.c ? 'c' : t.dataset.p ? 'p' : ''; if (e.key !== 'Enter' || !col) return;
+    e.preventDefault(); const all = $$(`[data-${col}]`), i = all.indexOf(t); (all[i + 1] || $('#rc-save')).focus(); all[i + 1]?.select?.();
+  });
+  $('#rc-new').addEventListener('input', e => { const row = e.target.closest('[data-n]'); if (!row) return; const x = extra[+row.dataset.n], f = e.target.dataset.nf; x[f] = ['qty', 'price', 'cost'].includes(f) ? (parseInt(e.target.value, 10) || 0) : e.target.value; paintSum(); });
   $('#rc-new').addEventListener('change', e => { if (e.target.dataset.nf === 'kind') extra[+e.target.closest('[data-n]').dataset.n].kind = e.target.value; });
   $('#rc-new').addEventListener('click', e => { const d = e.target.closest('[data-ndel]'); if (d) { extra.splice(+d.dataset.ndel, 1); drawNew(); paintSum(); } });
-  $('#rc-add').onclick = () => { extra.push({ name: q || '', qty: 0, unit: 'шт', price: 0, kind: 'flower' }); drawNew(); $$('[data-nf=name]', $('#rc-new')).at(-1).focus(); };
+  $('#rc-add').onclick = () => { extra.push({ name: q || '', qty: 0, unit: 'шт', price: 0, cost: 0, kind: 'flower' }); drawNew(); $$('[data-nf=name]', $('#rc-new')).at(-1).focus(); };
+  const confirmDiff = ({ t, doc, diff }) => new Promise(res => modal({ title: 'Сумма не совпадает с документом',
+    body: `<p>Итог по строкам <b>${money(t)}</b>, по документу <b>${money(doc)}</b> — разница <b>${money(Math.abs(diff))}</b>.</p><p class="muted">Проверьте количество и цены. Если ошибка в бумажной накладной, проведите как есть: в журнале будут видны обе суммы.</p>`,
+    actions: [{ label: 'Проверить строки', onClick: () => res(false) }, { label: 'Провести всё равно', cls: 'pri', onClick: () => res(true) }], onClose: () => res(false) }));
   $('#rc-save').onclick = async () => {
-    const b = $('#rc-save'), rows = Object.entries(qty).filter(([, v]) => v > 0).map(([item_id, v]) => ({ item_id, qty: v }));
+    const b = $('#rc-save'), sums = totals();
+    const ids = Object.keys(qty).filter(id => qty[id] > 0), rows = ids.map(item_id => ({ item_id, qty: qty[item_id], cost: cost[item_id] ?? null, price: sale[item_id] ?? null }));
     const fresh = extra.filter(x => x.name.trim() || x.qty);
-    $('#rc-err').textContent = ''; $$('[data-nerr]').forEach(x => { x.textContent = ''; });
+    $('#rc-err').textContent = ''; $$('[data-nerr]').forEach(x => { x.textContent = ''; }); $$('.rcv-row.err').forEach(x => x.classList.remove('err'));
+    if (sums.diff && !(await confirmDiff(sums))) return;
     busy(b, true, 'Проводим…');
     try {
-      const res = await api('POST', '/stock/receive-batch', { branch_id: S.branch || undefined, rows, new: fresh.map(x => ({ ...x, name: x.name.trim() })), reason: $('#rc-why').value.trim(), cost: $('#rc-cost').value.trim() || null }, { timeout: 20000 });
-      toast(`Приход проведён: ${res.received} ${plural(res.received, 'позиция', 'позиции', 'позиций')}`, 'good');
+      const res = await api('POST', '/stock/receive-batch', { branch_id: S.branch || undefined, idem, rows, new: fresh.map(x => ({ ...x, name: x.name.trim(), cost: x.cost || null })),
+        number: $('#rc-num').value.trim(), supplier: $('#rc-why').value.trim(), account: $('#rc-acc').value, doc_total: $('#rc-cost').value.trim() || null, doc_ok: !!sums.diff }, { timeout: 20000 });
+      toast(res.duplicate ? 'Эта накладная уже проведена' : `Приход проведён: ${res.received} ${plural(res.received, 'позиция', 'позиции', 'позиций')}${res.total ? ` на ${money(res.total)}` : ''}`, 'good');
       for (const k in qty) delete qty[k]; extra = []; go('stock');
     } catch (e) {
       busy(b, false);
       $('#rc-err').textContent = errMsg(e);
-      Object.entries(e.fields || {}).forEach(([k, v]) => { const [kind, i] = k.split('.'); if (kind === 'new') { const el = $(`[data-nerr="${fresh.indexOf(fresh[+i])}"]`); if (el) el.textContent = v; } else if (kind === 'rows') { const id = rows[+i]?.item_id; $(`.rcv-row[data-id="${id}"]`)?.classList.add('err'); } });
+      Object.entries(e.fields || {}).forEach(([k, v]) => { const [kind, i] = k.split('.'); if (kind === 'new') { const el = $(`[data-nerr="${extra.indexOf(fresh[+i])}"]`); if (el) el.textContent = v; } else if (kind === 'rows') { $(`.rcv-row[data-id="${rows[+i]?.item_id}"]`)?.classList.add('err'); } });
       toast(errMsg(e), 'bad');
     }
   };
-  // закрытие вкладки с невнесённым приходом — браузер переспросит
   const guard = e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } };
   addEventListener('beforeunload', guard); addEventListener('hashchange', () => removeEventListener('beforeunload', guard), { once: true });
   drawList(); drawNew(); paintSum(); $('[data-q]')?.focus();
+};
+
+/* Акт списания (PRD-2): несколько позиций одним документом, одна причина. Всё или ничего: строка больше остатка — подсветка,
+   ничего не списано. Доступен всем ролям, как и разовое списание. */
+pages.writeoff = async (_, my) => {
+  const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return;
+  const items = r.items, neg = !!r.allow_negative, idem = newId(), qty = {}; let q = '';
+  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Акт списания', 'Впишите, сколько списать, — проведём одним документом')}
+    <div class="card rcv-head"><div class="grid2"><div class="fld"><span class="lbl" id="wo-why-l">Причина</span><div class="chips" role="radiogroup" aria-labelledby="wo-why-l">${WRITEOFF.map((w, i) => `<label class="chip"><input type="radio" name="wo-why" value="${w}" ${i ? '' : 'checked'}> ${w}</label>`).join('')}</div></div>
+      <div class="fld"><label for="wo-note">Комментарий <span class="muted">— необязательно</span></label><input id="wo-note" type="text" maxlength="200" placeholder="Например: жара, не довезли воду"></div></div>
+      <input class="search" type="search" id="wo-q" placeholder="Найти позицию: роза, эвкалипт…" aria-label="Найти позицию"></div>
+    <div id="wo-list"></div>
+    <div class="sticky-cta rcv-cta"><span id="wo-sum" class="muted" aria-live="polite"></span><button class="btn pri big" id="wo-save">Провести акт</button></div><div class="errtxt" id="wo-err" role="alert"></div>`;
+  const over = id => !neg && qty[id] > (items.find(i => i.id === id)?.qty ?? 0);
+  const paint = () => {
+    const ids = Object.keys(qty).filter(id => qty[id] > 0), bad = ids.filter(over).length;
+    $('#wo-sum').innerHTML = ids.length ? `Позиций в акте: ${ids.length}${bad ? ` · <span class="rc-diff">больше остатка: ${bad}</span>` : ''}` : 'Впишите количество хотя бы у одной позиции';
+    $('#wo-save').disabled = !ids.length || bad > 0;
+  };
+  const draw = () => {
+    const f = (q ? findStock(items, q) : items).filter(i => i.qty > 0 || neg || qty[i.id]);
+    $('#wo-list').innerHTML = KINDS.map(([k, title]) => { const g = f.filter(i => (i.kind || 'flower') === k); return g.length ? `<div class="card rcv"><h2>${title}</h2><div class="rcv-grid">${g.map(i => `<label class="wo-row ${qty[i.id] > 0 ? 'on' : ''} ${over(i.id) ? 'err' : ''}" data-id="${i.id}"><span class="rcv-name">${esc(i.name)}<span class="muted small" data-w="${i.id}">${over(i.id) ? `на складе только ${i.qty} ${esc(i.unit)}` : `на складе ${i.qty} ${esc(i.unit)}`}</span></span><span class="rcv-in">${numIn(`max="100000" data-q="${i.id}"`, qty[i.id] || '', '0', `Списать: ${i.name}`)}<span class="muted small">${esc(i.unit)}</span></span></label>`).join('')}</div></div>` : ''; }).join('')
+      || '<div class="card empty"><b>Нечего списывать</b>На складе нет позиций с остатком.</div>';
+  };
+  $('#wo-q').oninput = e => { q = e.target.value.trim(); draw(); };
+  $('#wo-list').addEventListener('input', e => {
+    const id = e.target.dataset.q; if (!id) return; qty[id] = Math.max(0, parseInt(e.target.value, 10) || 0);
+    const it = items.find(i => i.id === id), row = e.target.closest('.wo-row');
+    row.classList.toggle('on', qty[id] > 0); row.classList.toggle('err', over(id));
+    $(`[data-w="${id}"]`).textContent = over(id) ? `на складе только ${it.qty} ${it.unit}` : `на складе ${it.qty} ${it.unit}`;
+    paint();
+  });
+  $('#wo-list').addEventListener('keydown', e => { if (e.key !== 'Enter' || !e.target.dataset.q) return; e.preventDefault(); const all = $$('[data-q]'), i = all.indexOf(e.target); (all[i + 1] || $('#wo-save')).focus(); all[i + 1]?.select?.(); });
+  $('#wo-save').onclick = async () => {
+    const b = $('#wo-save'), rows = Object.keys(qty).filter(id => qty[id] > 0).map(item_id => ({ item_id, qty: qty[item_id] }));
+    $('#wo-err').textContent = ''; busy(b, true, 'Проводим…');
+    try {
+      const res = await api('POST', '/stock/writeoff-batch', { idem, rows, reason: $('[name=wo-why]:checked').value, note: $('#wo-note').value.trim() });
+      toast(res.duplicate ? 'Этот акт уже проведён' : `Списано: ${res.written_off} ${plural(res.written_off, 'позиция', 'позиции', 'позиций')}`, 'good');
+      for (const k in qty) delete qty[k]; go('stock');
+    } catch (e) {
+      busy(b, false); $('#wo-err').textContent = errMsg(e); toast(errMsg(e), 'bad');
+      Object.keys(e.fields || {}).forEach(k => { const id = rows[+k.split('.')[1]]?.item_id; $(`.wo-row[data-id="${id}"]`)?.classList.add('err'); });
+    }
+  };
+  draw(); paint(); $('[data-q]')?.focus();
 };
 
 
