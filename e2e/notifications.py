@@ -82,7 +82,7 @@ with sync_playwright() as p:
     check("из уведомления — в заказ", f"№{q['number']}" in mg.inner_text("h1"))
     mg.goto(BASE + "/#notify"); mg.wait_for_selector("#ncat")
     mg.click("#ncat [data-cat=new]"); mg.wait_for_selector(".rel")
-    check("«Что нового»: список обновлений, последнее сверху", mg.locator(".rel").count() >= 3 and "Быстрее в форме заказа" in mg.locator(".rel h2").first.inner_text() and "Уведомления" in mg.inner_text("#view"))
+    check("«Что нового»: список обновлений, последнее сверху", mg.locator(".rel").count() >= 3 and "Накладная с ценами, акт списания и резерв" in mg.locator(".rel h2").first.inner_text() and "Уведомления" in mg.inner_text("#view"))
     mg.wait_for_timeout(800)
     check("после просмотра — колокольчик чистый", badge(mg) == "", badge(mg))
     mg.screenshot(path=f"{OUT}/whatsnew.png")

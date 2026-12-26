@@ -61,7 +61,7 @@ with sync_playwright() as p:
     check("склад разделён: цветы и материалы", heads == ["Цветы и зелень", "Материалы"], heads)
     mg.click("text=Приход по накладной"); mg.wait_for_selector("[data-q]")
     check("кнопка неактивна, пока ничего не вписано", mg.locator("#rc-save").is_disabled())
-    row = lambda name: mg.locator(".rcv-row", has_text=name).locator("input")
+    row = lambda name: mg.locator(".rcv-row", has_text=name).locator("[data-q]")
     row("Розы красные").fill("30"); row("Розы красные").press("Enter")
     focused = mg.evaluate("document.activeElement.dataset.q || ''")
     check("Enter — к следующей строке", focused != "" and focused != mg.locator(".rcv-row", has_text="Розы красные").get_attribute("data-id"))

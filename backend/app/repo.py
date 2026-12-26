@@ -275,13 +275,48 @@ async def all_dates(s):
 
 
 # ---------- склад ----------
-STOCK_COLS = "id, name, unit, kind, qty, min_qty, price, (qty <= min_qty) AS low, branch_id, aliases"
+STOCK_COLS = "id, name, unit, kind, qty, min_qty, price, (qty <= min_qty) AS low, branch_id, aliases, last_cost"
+
+# Резерв: сколько каждой позиции обещано в открытые заказы (Новый, Сборка), цветы которых ещё не списаны со склада
+RESERVE_SQL = ("SELECT (l->>'item_id')::uuid AS item_id, sum((l->>'qty')::numeric)::int AS qty FROM orders o, jsonb_array_elements(o.lines) l "
+               "WHERE o.status IN ('new', 'assembling') AND NOT o.stock_done AND l->>'item_id' IS NOT NULL GROUP BY 1")
 
 
 async def list_stock(s, branch=None):
-    if branch:
-        return await s.fetch(f"SELECT {STOCK_COLS} FROM stock_items WHERE branch_id = CAST(:b AS uuid) ORDER BY kind, low DESC, name", {"b": branch})
-    return await s.fetch(f"SELECT {STOCK_COLS} FROM stock_items ORDER BY kind, low DESC, name")
+    cols = "i.id, i.name, i.unit, i.kind, i.qty, i.min_qty, i.price, (i.qty <= i.min_qty) AS low, i.branch_id, i.aliases, i.last_cost"
+    return await s.fetch(f"WITH r AS ({RESERVE_SQL}) SELECT {cols}, coalesce(r.qty, 0) AS reserved, i.qty - coalesce(r.qty, 0) AS free "
+                         "FROM stock_items i LEFT JOIN r ON r.item_id = i.id "
+                         "WHERE (CAST(:b AS text) IS NULL OR i.branch_id = CAST(:b AS text)::uuid) ORDER BY i.kind, low DESC, i.name", {"b": branch})
+
+
+async def allow_negative(s, tid) -> bool:
+    row = await s.one("SELECT allow_negative_stock AS v FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return bool(row and row["v"])
+
+
+async def set_allow_negative(s, tid, v: bool):
+    await s.run("UPDATE tenants SET allow_negative_stock = CAST(:v AS text)::boolean WHERE id = CAST(:t AS uuid)", {"t": tid, "v": "true" if v else "false"})
+
+
+async def add_stock_doc(s, tid, user, *, kind, lines, number="", supplier="", reason="", note="", total=0, doc_total=None, account="", branch=None, idem=None):
+    """Шапка накладной или акта. None — документ с этим ключом повтора уже проведён (второй клик, повтор запроса)."""
+    return await s.one(
+        "INSERT INTO stock_docs (tenant_id, kind, number, supplier, reason, note, lines, total, doc_total, account, branch_id, idem, actor_id, actor_name) "
+        "VALUES (CAST(:t AS uuid), :k, :num, :sup, :r, :n, CAST(:l AS text)::int, CAST(:tot AS text)::bigint, CAST(:dt AS text)::bigint, :acc, "
+        "CAST(:b AS text)::uuid, CAST(:idem AS text), CAST(:a AS uuid), :an) "
+        "ON CONFLICT (tenant_id, idem) WHERE idem IS NOT NULL DO NOTHING RETURNING id",
+        {"t": tid, "k": kind, "num": number, "sup": supplier, "r": reason, "n": note, "l": lines, "tot": total, "dt": doc_total, "acc": account,
+         "b": branch, "idem": idem, "a": user["id"], "an": user["name"]})
+
+
+async def stock_docs(s, limit=50, branch=None):
+    return await s.fetch("SELECT id, kind, number, supplier, reason, note, lines, total, doc_total, account, actor_name, at FROM stock_docs "
+                         "WHERE (CAST(:b AS text) IS NULL OR branch_id = CAST(:b AS text)::uuid) ORDER BY at DESC LIMIT CAST(:l AS text)::int",
+                         {"l": limit, "b": branch})
+
+
+async def set_last_cost(s, item_id, cost):
+    await s.run("UPDATE stock_items SET last_cost = CAST(:c AS text)::int WHERE id = CAST(:i AS uuid)", {"i": item_id, "c": cost})
 
 
 async def add_stock_item(s, tid, name, unit, qty, min_qty, price=0, kind="flower", branch=None, aliases=""):
@@ -299,16 +334,19 @@ async def stock_by_ids(s, ids):
     """Позиции склада текущей студии по списку id (RLS не пропустит чужие)."""
     if not ids:
         return []
-    return await s.fetch("SELECT id, name, unit, qty, price, kind, branch_id FROM stock_items WHERE id = ANY(CAST(:ids AS text)::uuid[])", {"ids": "{" + ",".join(ids) + "}"})
+    return await s.fetch("SELECT id, name, unit, qty, price, kind, branch_id, last_cost FROM stock_items WHERE id = ANY(CAST(:ids AS text)::uuid[])", {"ids": "{" + ",".join(ids) + "}"})
 
 
-async def stock_change(s, tid, user, item_id, delta, kind, reason, order_id=None):
-    row = await s.one("UPDATE stock_items SET qty = qty + CAST(:d AS text)::int WHERE id = CAST(:i AS uuid) AND qty + CAST(:d AS text)::int >= 0 "
+async def stock_change(s, tid, user, item_id, delta, kind, reason, order_id=None, doc_id=None, unit_cost=None, allow_negative=False):
+    """allow_negative — студия разрешила минус по складу: остаток может уйти ниже нуля (продали раньше накладной)."""
+    cond = "" if allow_negative else " AND qty + CAST(:d AS text)::int >= 0"
+    row = await s.one(f"UPDATE stock_items SET qty = qty + CAST(:d AS text)::int WHERE id = CAST(:i AS uuid){cond} "
                       f"RETURNING {STOCK_COLS}", {"i": item_id, "d": delta})
     if row:
-        await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name, order_id) "
-                    "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an, CAST(:o AS text)::uuid)",
-                    {"t": tid, "i": item_id, "d": delta, "k": kind, "r": reason, "a": user["id"], "an": user["name"], "o": order_id})
+        await s.run("INSERT INTO stock_moves (tenant_id, item_id, delta, kind, reason, actor_id, actor_name, order_id, doc_id, unit_cost) "
+                    "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), CAST(:d AS text)::int, :k, :r, CAST(:a AS uuid), :an, CAST(:o AS text)::uuid, "
+                    "CAST(:doc AS text)::uuid, CAST(:uc AS text)::int)",
+                    {"t": tid, "i": item_id, "d": delta, "k": kind, "r": reason, "a": user["id"], "an": user["name"], "o": order_id, "doc": doc_id, "uc": unit_cost})
     return row
 
 
@@ -320,7 +358,7 @@ async def order_stock_net(s, order_id) -> dict:
 
 async def stock_item(s, item_id, lock=False):
     """lock=True — до конца транзакции: остаток, прочитанный для списания, никто не изменит параллельно."""
-    return await s.one("SELECT id, name, qty, branch_id FROM stock_items WHERE id = CAST(:i AS uuid)" + (" FOR UPDATE" if lock else ""), {"i": item_id})
+    return await s.one("SELECT id, name, unit, qty, branch_id, last_cost FROM stock_items WHERE id = CAST(:i AS uuid)" + (" FOR UPDATE" if lock else ""), {"i": item_id})
 
 
 async def stock_moves(s, limit=80, branch=None):
