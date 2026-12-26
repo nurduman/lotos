@@ -624,3 +624,13 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
   .st-list .list-row>.grow{flex:1 1 60%}
   .st-list .list-row>.row{flex:1 1 100%;justify-content:flex-end;flex-wrap:wrap}
 }
+/* ---- этап 4: услуги ---- */
+.svc-line{grid-template-columns:minmax(0,1fr) 58px 76px auto}
+.svc-line input{text-align:center;padding:6px}
+.svc-name{font-weight:600;align-self:center;overflow-wrap:anywhere;line-height:1.25}
+.svc-add{margin-top:6px}.svc-add .chip{display:inline-flex;gap:6px;align-items:center}.svc-add .chip .muted{white-space:nowrap}
+.svc-new{display:grid;grid-template-columns:minmax(0,1fr) 140px auto;gap:10px;align-items:end}
+.svc-new .btn{margin-bottom:14px}
+.svc-row{display:grid;grid-template-columns:minmax(0,1fr) 130px auto;gap:10px;align-items:center}
+.svc-row.off input[type=text],.svc-row.off input[type=number]{color:var(--muted);text-decoration:line-through}
+@media (max-width:600px){.svc-new{grid-template-columns:1fr 1fr}.svc-new .fld:first-child{grid-column:1/-1}.svc-row{grid-template-columns:1fr 110px}.svc-row .seg-o{grid-column:1/-1}}

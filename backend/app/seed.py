@@ -118,6 +118,8 @@ async def seed_demo(s, tid: str, mgr: dict, flor: dict, today: date):
                                        ("Гвоздики", "шт", 50, 20, 450), ("Эвкалипт", "ветка", 20, 5, 500), ("Бумага крафт", "м", 30, 10, 500),
                                        ("Лента атласная", "рул", 14, 5, 300)]:
         await repo.add_stock_item(s, tid, name, unit, qty, mn, price, "material" if unit in ("м", "рул") else "flower", aliases=STOCK_ALIASES.get(name, ""))
+    for name, price in [("Оформление", 1500), ("Сборка в шляпную коробку", 3000), ("Доставка за город", 3000)]:  # справочник услуг (PRD-3)
+        await repo.add_service(s, tid, name, price)
 
 
 # другие названия — по ним тоже находится цветок в заказе (отзыв флориста 26.12)
