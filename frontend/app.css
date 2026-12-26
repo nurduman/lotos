@@ -478,9 +478,9 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 @media (max-width:1279px){.osum{display:none}}
 
 .comp .line{grid-template-columns:minmax(0,1fr) 64px 70px 32px;gap:6px}
-.comp .line select{min-width:0;text-overflow:ellipsis}
+.comp .line select,.comp .line .pick{min-width:0;text-overflow:ellipsis}
 /* телефон: в строке состава название на всю ширину, ниже количество, сумма и «убрать» */
-@media (max-width:600px){.comp .line{grid-template-columns:96px minmax(0,1fr) 40px}.comp .line select{grid-column:1/-1}}
+@media (max-width:600px){.comp .line{grid-template-columns:96px minmax(0,1fr) 40px}.comp .line select,.comp .line .pick{grid-column:1/-1}}
 /* правка заказа на широком экране: разделы в две колонки, история узкой колонкой справа */
 @media (min-width:1280px){
   .two:has(.oform):not(.new-order){grid-template-columns:minmax(0,1fr) 300px}
@@ -563,3 +563,22 @@ body.dnd{user-select:none;-webkit-user-select:none;cursor:grabbing}
 /* способ оплаты кнопками */
 .pm-chips{display:flex;flex-wrap:wrap;gap:8px}
 .pm-chips .chip{min-height:44px;min-width:88px;justify-content:center}
+
+/* Поиск позиции склада в заказе (цветок, материал) */
+.pick{position:relative}
+.pick input{width:100%}
+.pick-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);max-height:280px;overflow:auto;margin:0;padding:4px;list-style:none;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(20,40,30,.14)}
+.pick-list li{padding:9px 10px;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:10px;min-height:44px;align-items:center}
+.pick-list li[aria-selected=true],.pick-list li:hover{background:#eef5f0}
+.pick-list li span{color:var(--muted);font-size:var(--fs-sm);white-space:nowrap}
+.pick-list li small{display:block;color:var(--muted)}
+.pick-list .none{color:var(--muted);cursor:default}
+.pick-list .none:hover{background:none}
+/* Цена букета: расчётная по умолчанию, «Изменить цену» — отдельным действием */
+.fld-price input[readonly]{background:#f4f6f4;color:var(--ink);font-weight:700}
+.price-hint .row{gap:8px;flex-wrap:wrap;align-items:center}
+.price-hint .pct{display:inline-flex;align-items:center;gap:6px}
+.price-hint .pct input{width:72px;min-height:36px}
+/* узкая колонка нового заказа: дата и время — каждое на своей строке, чтобы быстрые кнопки шли в ряд */
+.new-order .s-deliv [data-fld=due_date],.new-order .s-deliv [data-fld=due_time]{grid-column:1/-1}
+.new-order .s-deliv [data-fld=due_time] input{max-width:160px}

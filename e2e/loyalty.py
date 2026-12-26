@@ -45,22 +45,20 @@ with sync_playwright() as p:
     mg.goto(BASE + f"/?n={uuid.uuid4().hex[:4]}#new"); mg.wait_for_selector("#f-phone")
     # состав: 8 пионов по 2 500 = 20 000
     mg.click("#line-add")
-    sel = mg.locator("[data-li=item]").last
-    sel.select_option(label=next(o for o in sel.locator("option").all_inner_texts() if o.startswith("Пионы")))
+    mg.locator("[data-li=item]").last.type("Пионы"); mg.keyboard.press("Enter")
     mg.locator("[data-li=qty]").last.fill("8")
-    mg.click("#price-accept")
-    check("сумма заказа = цена состава (принята кнопкой)", mg.input_value("#f-price") == "20000", mg.input_value("#f-price"))
+    check("сумма заказа = расчётная цена состава", mg.input_value("#f-price") == "20000", mg.input_value("#f-price"))
     mg.fill("#f-name", "Нурлан М."); mg.fill("#f-phone", "+7 700 000 00 08")
     check("узнали постоянного клиента: скидка и бонусы", wait_text(mg, "#loyal", "Постоянный клиент") and wait_text(mg, "#loyal", "личная скидка 10 %")
           and wait_text(mg, "#loyal", "бонусов 2 000"), norm(mg.inner_text("#loyal")))
     mg.click("#loyal [data-disc]")
     check("скидка 10 % применена к цене состава", mg.input_value("#f-price") == "18000", mg.input_value("#f-price"))
-    check("видно: продаётся со скидкой к составу", wait_text(mg, "#lines-sum", "скидка −10 % (−2 000 ₸)"), norm(mg.inner_text("#lines-sum")))
+    check("видно: продаётся со скидкой к составу", wait_text(mg, "#price-hint", "скидка −10 % (−2 000 ₸)"), norm(mg.inner_text("#price-hint")))
     mg.click("#loyal [data-bmax]")
     check("бонусы списаны: к оплате меньше на 2 000", mg.input_value("#f-bonus_used") == "2000" and mg.input_value("#f-price") == "16000",
           (mg.input_value("#f-bonus_used"), mg.input_value("#f-price")))
     check("в оплате: цена − бонусы = к оплате", wait_text(mg, "#paysum", "Цена 18 000 ₸ − бонусы 2 000 ₸ = к оплате 16 000 ₸"), norm(mg.inner_text("#paysum")))
-    check("скидка к составу не меняется от бонусов", "скидка −10 %" in norm(mg.inner_text("#lines-sum")))
+    check("скидка к составу не меняется от бонусов", "скидка −10 %" in norm(mg.inner_text("#price-hint")))
     mg.click("[data-day='1']"); mg.fill("#f-due_time", "21:30"); mg.fill("#ap-street", "ул. Бонусная"); mg.fill("#ap-house", "5")
     mg.screenshot(path=f"{OUT}/new_order_loyalty.png", full_page=True)
     mg.click("#save")
@@ -80,7 +78,7 @@ with sync_playwright() as p:
     # цену подняли — видно наценку
     mg.click('[data-act="edit"]'); mg.wait_for_selector("#f-price")
     mg.fill("#f-price", "21000"); mg.dispatch_event("#f-price", "input")
-    check("правка: наценка к составу", wait_text(mg, "#lines-sum", "наценка +15 % (+3 000 ₸)"), norm(mg.inner_text("#lines-sum")))
+    check("правка: наценка к составу", wait_text(mg, "#price-hint", "наценка +15 % (+3 000 ₸)"), norm(mg.inner_text("#price-hint")))
     mg.click("#save"); mg.wait_for_selector("#payment", timeout=15000)
     check("наценка сохранилась", "наценка +15 %" in norm(mg.inner_text("#s-bouquet")))
     # отмена: бонусы обратно

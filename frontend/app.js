@@ -332,7 +332,6 @@ function maskPhone(input) {
     input.value = d ? '+' + p[0] + (p[1] ? ' ' + p.slice(1).join(' ') : '') : '';
   });
 }
-const PACKS = ['Крафт', 'Белая', 'Цветная', 'Коробка', 'Без упаковки'];
 /* Поля карточки заказа. Заказчик — кто заказал и платит; получатель — кому вручить букет (если это другой человек).
    Подписи нужны и для меток разбора переписки («из чата», «проверьте», «заполните»). */
 const OF = {
@@ -342,14 +341,15 @@ const OF = {
   recipient_name: { label: 'Имя получателя', ph: 'Кому вручить букет' },
   recipient_phone: { label: 'Телефон получателя', ph: '+7 700 000 00 00', type: 'tel', hint: 'Курьер позвонит получателю, а не заказчику' },
   due_date: { label: 'Дата', req: 1, type: 'date' },
-  due_time: { label: 'Время', req: 1, type: 'time' },
+  due_time: { label: 'Время', req: 1, type: 'clock', ph: '18 или 1830' },
   addr: { label: 'Адрес доставки', ph: 'ул. Абая 10, кв. 5', req: 1, full: 1 },
   comment: { label: 'Комментарий', ph: 'Позвонить за 30 минут, оставить у охраны', full: 1 },
   items: { label: 'Описание букета', ph: 'Монобукет в шляпной коробке; или состав, если цветов нет в списке', full: 1, area: 1, max: 300, hint: 'Обязательно, если не выбрали цветы со склада' },
-  pack: { label: 'Упаковка', ph: 'Крафт', list: 'packs' },
+  pack: { label: 'Упаковка' },
+  pack_price: { label: 'Упаковка' },
   services: { label: 'Услуги', ph: 'Доставка за город, оформление в коробку', max: 200, full: 1 },
   card: { label: 'Текст открытки', ph: 'С днём рождения, мама! Пусть каждый день будет таким же ярким, как эти цветы.', full: 1, area: 1, rows: 4, max: 500, hint: 'До 500 символов. Открытку подпишет менеджер и вложит перед передачей курьеру' },
-  price: { label: 'Цена букета, ₸', ph: 'Примите цену по цветам или впишите свою', type: 'number' },
+  price: { label: 'Цена букета, ₸', ph: 'Посчитается по цветам и упаковке или впишите свою', type: 'number' },
   paid: { label: 'Уже внесено, ₸', ph: '0', type: 'number', hint: 'Предоплата или вся сумма' },
   bonus_used: { label: 'Оплатить бонусами, ₸', ph: '0', type: 'number', hint: 'Сумма заказа уменьшится на столько же' },
   pay_method: { label: 'Как оплатили', select: () => ['', ...(S.cfg.pay_methods || [])], none: 'Не указано' },
@@ -360,12 +360,27 @@ function fieldHtml(f, v = '') {
   let input;
   if (f.select) input = `<select id="${id}" data-f="${f.k}">${f.select().map(p => `<option value="${esc(p)}" ${p === v ? 'selected' : ''}>${esc(p || f.none || '—')}</option>`).join('')}</select>`;
   else if (f.area) input = `<textarea id="${id}" data-f="${f.k}" rows="${f.rows || 2}" ${f.max ? `maxlength="${f.max}"` : ''} placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''}>${esc(v)}</textarea>`;
+  else if (f.type === 'clock') input = `<input id="${id}" data-f="${f.k}" type="text" inputmode="numeric" maxlength="5" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''} autocomplete="off" data-clock>`;
   else input = `<input id="${id}" data-f="${f.k}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${f.req ? 'aria-required="true"' : ''} ${f.list ? `list="${f.list}"` : ''} ${f.type === 'date' ? `min="${S.today}"` : ''} ${f.type === 'number' ? 'min="0" step="500" inputmode="numeric"' : ''} ${f.type === 'tel' ? 'inputmode="tel"' : ''} autocomplete="off">`;
-  return `<div class="fld" data-fld="${f.k}" ${f.full ? 'style="grid-column:1/-1"' : ''}><label for="${id}">${esc(f.label)}${f.req ? '<span class="req" aria-hidden="true"> *</span>' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button><button type="button" class="chip" data-day="2">Послезавтра</button></div>' : ''}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
+  return `<div class="fld" data-fld="${f.k}" ${f.full ? 'style="grid-column:1/-1"' : ''}><label for="${id}">${esc(f.label)}${f.req ? '<span class="req" aria-hidden="true"> *</span>' : ''}<span class="tag" data-tag="${f.k}"></span></label>${input}${f.type === 'clock' ? `<div class="chips" style="margin-top:6px" aria-label="Частое время">${TIMES.map(t => `<button type="button" class="chip" data-tm="${t}">${t}</button>`).join('')}</div>` : ''}${f.type === 'date' ? '<div class="chips" style="margin-top:6px"><button type="button" class="chip" data-day="0">Сегодня</button><button type="button" class="chip" data-day="1">Завтра</button><button type="button" class="chip" data-day="2">Послезавтра</button></div>' : ''}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
+}
+/* Время цифрами: «18» → 18:00, «1830» → 18:30, «930» → 09:30, «18.30» → 18:30. Сервер понимает так же (rules.parse_time) */
+const TIMES = ['10:00', '12:00', '15:00', '18:00'];
+function normTime(raw) {
+  const v = String(raw || '').trim(); let h, m;
+  const x = v.match(/^(\d{1,2})[:.](\d{2})$/);
+  if (x) { h = +x[1]; m = +x[2]; } else if (/^\d{1,2}$/.test(v)) { h = +v; m = 0; } else if (/^\d{3,4}$/.test(v)) { h = +v.slice(0, -2); m = +v.slice(-2); } else return null;
+  return h < 24 && m < 60 ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` : null;
 }
 const collect = root => Object.fromEntries($$('[data-f]', root).map(e => [e.dataset.f, e.value.trim()]));
 function bindDays(root) {
   $$('[data-day]', root).forEach(b => b.onclick = () => { const i = $('#f-due_date', root); i.value = addDays(S.today, +b.dataset.day); i.dispatchEvent(new Event('input', { bubbles: true })); });
+  $$('[data-clock]', root).forEach(i => {
+    const fix = () => { const t = normTime(i.value); if (t && t !== i.value) { i.value = t; i.dispatchEvent(new Event('input', { bubbles: true })); } };
+    i.addEventListener('input', e => { if (e.isTrusted && /^\d{4}$/.test(i.value)) fix(); }); // «1830» — сразу 18:30
+    i.addEventListener('blur', fix);
+    $$('[data-tm]', i.closest('.fld')).forEach(b => b.onclick = () => { i.value = b.dataset.tm; i.dispatchEvent(new Event('input', { bubbles: true })); });
+  });
   $$('input[type=tel]', root).forEach(maskPhone);
 }
 const seg = (name, opts, cur, label) => `<div class="seg" role="group" aria-label="${esc(label)}" data-seg="${name}">${opts.map(([val, l]) => `<button type="button" data-val="${val}" aria-pressed="${val === cur}">${l}</button>`).join('')}</div>`;
@@ -392,12 +407,35 @@ function orderFormHtml(v = {}, { edit = false } = {}) {
           <div class="row wrap lines-foot"><button type="button" class="btn sm" id="line-add">+ Цветок</button><span id="lines-sum" class="small" aria-live="polite"></span></div></div>
         <div class="comp-g"><span class="lbl" id="mat-l">Материалы <span class="muted">— бумага, лента, коробка: спишутся, в цену не входят</span></span><div id="mat-box" class="lines" role="group" aria-labelledby="mat-l"></div>
           <button type="button" class="btn sm" id="mat-add">+ Материал</button></div></div>
-      ${fh('services')}${fh('items')}${fh('pack')}${fh('card')}</div></fieldset>
+      ${packHtml(v)}${fh('services')}${fh('items')}${fh('card')}</div></fieldset>
     <fieldset class="sect s-pay"><legend><span class="sn" aria-hidden="true">5</span>Оплата</legend><div id="loyal" class="loyal hide" aria-live="polite"></div>
       <div class="grid2"><div class="fld-price" style="grid-column:1/-1">${fh('price')}<div id="price-hint" class="price-hint" aria-live="polite"></div></div><div id="bonus-box" class="${+v.bonus_used ? '' : 'hide'}">${fh('bonus_used')}</div>${fh('paid')}<div class="fld" data-fld="pay_method"><span class="lbl">Как оплатили <span class="tag" data-tag="pay_method"></span></span><input type="hidden" data-f="pay_method" id="f-pay_method" value="${esc(v.pay_method || '')}">${pmChips(v.pay_method || '')}</div>
       <div class="fld"><span class="lbl">Быстро отметить</span><div class="chips" id="pay-quick"><button type="button" class="chip" data-pq="0">Не оплачено</button><button type="button" class="chip" data-pq="full">Оплачено полностью</button></div></div></div>
-      <div class="paysum" id="paysum" aria-live="polite"></div></fieldset></div>
-    <datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist></div>`;
+      <div class="paysum" id="paysum" aria-live="polite"></div></fieldset></div></div>`;
+}
+/* Упаковка — уровень с ценой, входит в расчётную цену букета (отзыв флориста 26.12). Старый текст упаковки (из чата, старые заказы) виден подсказкой */
+const packTiers = () => S.cfg.pack_tiers || [500, 1000, 1500, 2000, 3000];
+function packHtml(v = {}) {
+  const cur = +v.pack_price || 0, tiers = packTiers().includes(cur) || !cur ? packTiers() : [...packTiers(), cur].sort((a, b) => a - b);
+  return `<div class="fld" data-fld="pack_price" style="grid-column:1/-1"><span class="lbl" id="pack-l">Упаковка <span class="muted">— входит в цену букета</span> <span class="tag" data-tag="pack"></span></span>
+    <div class="chips pm-chips" role="group" aria-labelledby="pack-l">${[0, ...tiers].map(n => `<button type="button" class="chip${n === cur ? ' on' : ''}" data-pack="${n}" aria-pressed="${n === cur}">${n ? money(n) : 'Без упаковки'}</button>`).join('')}</div>
+    <input type="hidden" data-f="pack_price" value="${cur}"><input type="hidden" data-f="pack" value="${esc(v.pack || '')}"><div class="hint" id="pack-old"></div></div>`;
+}
+function bindPack(form) {
+  const pp = $('[data-f=pack_price]', form), pk = $('[data-f=pack]', form), old = $('#pack-old', form);
+  if (!pp) return;
+  const paint = () => {
+    const n = +pp.value || 0;
+    $$('[data-pack]', form).forEach(b => { const on = +b.dataset.pack === n; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    old.textContent = pk.value && !n ? `В заказе указано: «${pk.value}». Выберите уровень упаковки — он войдёт в цену` : '';
+  };
+  form.addEventListener('click', e => {
+    const b = e.target.closest('[data-pack]'); if (!b) return;
+    const n = +b.dataset.pack; pp.value = n; pk.value = n ? `Упаковка ${money(n)}` : '';
+    paint(); pp.dispatchEvent(new Event('input', { bubbles: true })); form.dispatchEvent(new Event('pack:changed'));
+  });
+  form.addEventListener('input', paint);
+  paint();
 }
 /* Адрес доставки по частям: город, улица и дом (с подсказками), подъезд, этаж, квартира, домофон, тип здания.
    Строку адреса для курьера собирает сервер; в форме она нужна только для проверки дублей. */
@@ -500,6 +538,17 @@ function bindAddr(form) {
 const linesVal = lines => JSON.stringify((Array.isArray(lines) ? lines : []).map(x => ({ item_id: x.item_id, qty: +x.qty })));
 const linesText = lines => (lines || []).map(x => `${x.name} × ${x.qty}${x.unit ? ' ' + x.unit : ''}`).join(', ');
 const itemsText = o => [linesText(o.lines), o.items].filter(Boolean).join('. ');
+/* Поиск позиции склада по любой части названия и по другим названиям: «гв», «диантус», «роз бел» */
+const normQ = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
+function findStock(list, q) {
+  const ws = normQ(q).split(/[\s,]+/).filter(Boolean);
+  if (!ws.length) return [...list].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  return list.map(s => {
+    const nm = normQ(s.name), hay = `${nm} ${normQ(s.aliases)}`;
+    if (!ws.every(w => hay.includes(w))) return null;
+    return [nm.startsWith(ws[0]) ? 0 : ` ${nm}`.includes(` ${ws[0]}`) ? 1 : nm.includes(ws[0]) ? 2 : 3, s];
+  }).filter(Boolean).sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name, 'ru')).map(x => x[1]);
+}
 function bindLines(form, saved = []) {
   const hidden = $('[data-f=lines]', form), sumEl = $('#lines-sum', form), price = $('#f-price', form), hint = $('#price-hint', form);
   const boxes = { flower: $('#lines-box', form), material: $('#mat-box', form) };
@@ -507,58 +556,144 @@ function bindLines(form, saved = []) {
   const named = Object.fromEntries((saved || []).map(x => [x.item_id, x]));
   const item = id => stock.find(i => i.id === id);
   const kindOf = r => item(r.item_id)?.kind || named[r.item_id]?.kind || r.kind || 'flower';
-  // цена букета — только цветы; упаковка и материалы списываются, но в цену не входят
+  const nameOf = r => item(r.item_id)?.name || named[r.item_id]?.name || '';
+  const bonus = () => +$('#f-bonus_used', form)?.value || 0;
+  const packPrice = () => +$('[data-f=pack_price]', form)?.value || 0;
+  // цветы по ценам склада; материалы (лента, бумага) списываются, но в цену не входят
   const total = () => rows.filter(r => kindOf(r) === 'flower').reduce((a, r) => a + (item(r.item_id)?.price || named[r.item_id]?.price || 0) * (r.qty || 0), 0);
+  const calc = () => total() + packPrice();
+  // auto — цена букета равна расчётной (цветы + упаковка) и пересчитывается сама; изменить её можно только кнопкой «Изменить цену»
+  let auto = !price.value || (+price.value || 0) + bonus() === calc(), fromPct = false, following = false;
+  const fire = el => el.dispatchEvent(new Event('input', { bubbles: true }));
   const rowHtml = (r, i) => {
-    const it = item(r.item_id), gone = r.item_id && !it && loaded, short = it && r.qty > it.qty, k = kindOf(r);
-    return `<div class="line" data-i="${i}"><select data-li="item" aria-label="${k === 'flower' ? 'Цветок' : 'Материал'} ${i + 1}"><option value="">Выберите…</option>${gone ? `<option value="${esc(r.item_id)}" selected>${esc(named[r.item_id]?.name || 'Позиция')} — нет на складе</option>` : ''}${stock.filter(s => (s.kind || 'flower') === k).map(s => `<option value="${s.id}" ${s.id === r.item_id ? 'selected' : ''}>${esc(s.name)} — осталось ${s.qty} ${esc(s.unit)}${k === 'flower' && s.price ? ` · ${money(s.price)}` : ''}</option>`).join('')}</select>
-      <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="шт">
+    const it = item(r.item_id), gone = r.item_id && !it && loaded, short = it && r.qty > it.qty, k = kindOf(r), what = k === 'flower' ? 'Цветок' : 'Материал';
+    return `<div class="line" data-i="${i}"><div class="pick"><input data-li="item" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="pk-${i}" aria-label="${what} ${i + 1}"
+        placeholder="${k === 'flower' ? 'Начните вводить: роза, гвоздика…' : 'Лента, бумага, коробка…'}" data-picked="${r.item_id ? 1 : ''}" value="${esc(r.item_id ? nameOf(r) : r.q || '')}" autocomplete="off"><ul class="pick-list hide" id="pk-${i}" role="listbox" aria-label="${what}: найдено на складе"></ul></div>
+      <input data-li="qty" type="number" min="1" max="999" inputmode="numeric" value="${r.qty || ''}" aria-label="Количество" placeholder="${esc(it?.unit || 'шт')}">
       <span class="line-sum">${k === 'flower' && it?.price && r.qty ? money(it.price * r.qty) : ''}</span><button type="button" class="btn sm ghost" data-li="del" aria-label="Убрать позицию">×</button>
-      ${short ? `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>` : ''}</div>`;
+      ${gone ? '<div class="line-warn">Этой позиции больше нет на складе — выберите другую</div>' : !r.item_id && r.q ? '<div class="line-warn">Выберите позицию из списка</div>' : short ? `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>` : ''}</div>`;
   };
   const draw = () => {
     for (const k of ['flower', 'material']) boxes[k].innerHTML = rows.map((r, i) => (kindOf(r) === k ? rowHtml(r, i) : '')).join('');
     paintSum();
   };
-  const paintSum = () => {
-    const t = total(), p = (+price.value || 0) + (+$('#f-bonus_used', form)?.value || 0);
-    form.dataset.linesTotal = t;
-    const flowers = rows.some(r => r.item_id && kindOf(r) === 'flower');
-    sumEl.innerHTML = !flowers ? '<span class="muted">Выберите цветы — посчитаем цену по розничным ценам склада. При сборке всё спишется со склада.</span>'
-      : `По цветам: <b>${money(t)}</b>${t && p ? ` · продаётся за <b>${money(p)}</b> ${pvlHtml(pvl(p, t))}` : ''}`;
-    // подсказка у поля «Цена букета»: принять цену по цветам одним нажатием или вписать свою
-    if (hint) hint.innerHTML = !t ? '' : p === t ? `<span class="pvl eq">по цене цветов</span>`
-      : `<span class="muted">По цветам ${money(t)}</span> <button type="button" class="btn sm pri" id="price-accept">Принять ${money(t)}</button>${p ? ` ${pvlHtml(pvl(p, t))}` : ''}`;
+  const priceHint = (mode, html) => {
+    if (hint.dataset.mode !== mode) {
+      hint.dataset.mode = mode;
+      hint.innerHTML = mode === 'auto' ? '<div class="row"><span id="ph-t"></span><button type="button" class="btn sm" id="price-change">Изменить цену</button></div>'
+        : mode === 'own' ? `<div class="row"><span id="ph-t"></span><label class="pct">или скидка <input id="price-pct" type="number" min="0" max="100" inputmode="numeric" placeholder="0" aria-label="Скидка от расчётной цены, %"> %</label><button type="button" class="btn sm" id="price-reset">Вернуть расчётную</button></div>`
+          : '';
+    }
+    const t = $('#ph-t', hint); if (t) t.innerHTML = html;
   };
+  const paintSum = () => {
+    const t = total(), pk = packPrice(), c = t + pk, p = (+price.value || 0) + bonus();
+    form.dataset.linesTotal = t; form.dataset.calcPrice = c;
+    const flowers = rows.some(r => r.item_id && kindOf(r) === 'flower');
+    sumEl.innerHTML = !flowers ? '<span class="muted">Найдите цветы по названию — посчитаем цену по розничным ценам склада. При сборке всё спишется со склада.</span>' : `По цветам: <b>${money(t)}</b>`;
+    price.readOnly = auto && c > 0;
+    if (!c) return priceHint('none', '');
+    const parts = `${t ? `цветы ${money(t)}` : ''}${t && pk ? ' + ' : ''}${pk ? `упаковка ${money(pk)}` : ''}`;
+    if (auto) priceHint('auto', `<span class="muted">Расчётная: ${parts}${t && pk ? ` = <b>${money(c)}</b>` : ''}</span>`);
+    else priceHint('own', `${p ? pvlHtml(pvl(p, c)) : ''} <span class="muted">расчётная ${money(c)}</span>`);
+  };
+  // в режиме «расчётная» цена следует за составом и упаковкой
+  const follow = () => { if (auto && calc() > 0 && (+price.value || 0) + bonus() !== calc()) { price.value = Math.max(0, calc() - bonus()); following = true; fire(price); following = false; } paintSum(); };
   const sync = () => {
     hidden.value = linesVal(rows.filter(r => r.item_id && r.qty > 0));
-    hidden.dispatchEvent(new Event('input', { bubbles: true }));
-    paintSum();
+    fire(hidden);
+    follow();
   };
-  const onChange = e => {
-    const line = e.target.closest('.line'); if (!line) return; const i = +line.dataset.i;
-    if (e.target.dataset.li === 'item') { rows[i].item_id = e.target.value; if (!rows[i].qty) rows[i].qty = 1; draw(); sync(); $(`.line[data-i="${i}"] [data-li=qty]`, form)?.focus(); }
+  // ---- поиск позиции склада ----
+  let open = -1, found = [], active = -1;
+  const listOf = i => $(`#pk-${i}`, form), inputOf = i => $(`.line[data-i="${i}"] [data-li=item]`, form);
+  const closeList = () => {
+    if (open < 0) return; const l = listOf(open), inp = inputOf(open);
+    l?.classList.add('hide'); inp?.setAttribute('aria-expanded', 'false'); inp?.removeAttribute('aria-activedescendant'); open = -1; active = -1;
+  };
+  const showList = (i, q) => {
+    const k = kindOf(rows[i]), l = listOf(i), inp = inputOf(i); if (!l) return;
+    if (open !== i) closeList();
+    found = loaded ? findStock(stock.filter(s => (s.kind || 'flower') === k), q).slice(0, 40) : [];
+    active = found.length && q ? 0 : -1; open = i;
+    const ql = normQ(q).split(/[\s,]+/).filter(Boolean);
+    l.innerHTML = !loaded ? '<li class="none">Склад загружается…</li>' : found.length ? found.map((s, n) => {
+      const byAlias = ql.length && !ql.every(w => normQ(s.name).includes(w)) && s.aliases;
+      return `<li role="option" id="pk-${i}-${n}" data-n="${n}" aria-selected="${n === active}"><b>${esc(s.name)}${byAlias ? `<small>также: ${esc(s.aliases)}</small>` : ''}</b><span>${s.qty > 0 ? `${s.qty} ${esc(s.unit)}` : 'нет в наличии'}${k === 'flower' && s.price ? ` · ${money(s.price)}` : ''}</span></li>`;
+    }).join('') : `<li class="none">Ничего не нашли${q ? ` по «${esc(q)}»` : ''}. Добавьте позицию на складе или опишите букет текстом</li>`;
+    l.classList.remove('hide'); inp.setAttribute('aria-expanded', 'true');
+    if (active >= 0) inp.setAttribute('aria-activedescendant', `pk-${i}-${active}`); else inp.removeAttribute('aria-activedescendant');
+  };
+  const moveActive = d => {
+    if (!found.length) return; active = (active + d + found.length) % found.length;
+    $$('[role=option]', listOf(open)).forEach(li => li.setAttribute('aria-selected', +li.dataset.n === active));
+    const li = $(`#pk-${open}-${active}`, form); li?.scrollIntoView({ block: 'nearest' }); inputOf(open).setAttribute('aria-activedescendant', li?.id || '');
+  };
+  const pick = (i, s) => {
+    closeList(); rows[i].item_id = s.id; rows[i].q = ''; if (!rows[i].qty) rows[i].qty = 1;
+    draw(); sync(); const q = $(`.line[data-i="${i}"] [data-li=qty]`, form); q?.focus(); q?.select();
   };
   const onInput = e => {
+    const line = e.target.closest('.line'); if (!line) return; const i = +line.dataset.i;
+    if (e.target.dataset.li === 'item') {
+      const had = rows[i].item_id; rows[i].q = e.target.value; rows[i].item_id = ''; e.target.dataset.picked = '';
+      $('.line-sum', line).textContent = ''; $('.line-warn', line)?.remove();
+      showList(i, e.target.value); if (had) sync();
+      return;
+    }
     if (e.target.dataset.li !== 'qty') return;
-    const line = e.target.closest('.line'), i = +line.dataset.i; rows[i].qty = Math.max(0, Math.min(999, parseInt(e.target.value, 10) || 0));
+    rows[i].qty = Math.max(0, Math.min(999, parseInt(e.target.value, 10) || 0));
     const it = item(rows[i].item_id);
     $('.line-sum', line).textContent = kindOf(rows[i]) === 'flower' && it?.price && rows[i].qty ? money(it.price * rows[i].qty) : '';
     $('.line-warn', line)?.remove();
     if (it && rows[i].qty > it.qty) line.insertAdjacentHTML('beforeend', `<div class="line-warn">На складе только ${it.qty} ${esc(it.unit)}</div>`);
     sync();
   };
-  const onClick = e => { const d = e.target.closest('[data-li=del]'); if (!d) return; rows.splice(+d.closest('.line').dataset.i, 1); draw(); sync(); };
-  for (const b of Object.values(boxes)) { b.addEventListener('change', onChange); b.addEventListener('input', onInput); b.addEventListener('click', onClick); }
-  const add = kind => { rows.push({ item_id: '', qty: 0, kind }); draw(); $$('[data-li=item]', boxes[kind]).at(-1)?.focus(); };
+  const onKey = e => {
+    if (e.target.dataset.li !== 'item') return; const i = +e.target.closest('.line').dataset.i;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (open !== i) showList(i, rows[i].item_id ? '' : e.target.value); else moveActive(e.key === 'ArrowDown' ? 1 : -1); }
+    else if (e.key === 'Enter' && open === i && active >= 0) { e.preventDefault(); pick(i, found[active]); }
+    else if (e.key === 'Escape' && open === i) { e.preventDefault(); e.stopPropagation(); closeList(); }
+  };
+  const onClick = e => {
+    const li = e.target.closest('[role=option]');
+    if (li) { pick(+li.closest('.line').dataset.i, found[+li.dataset.n]); return; }
+    const inp = e.target.closest('[data-li=item]');
+    if (inp) { const i = +inp.closest('.line').dataset.i; if (open !== i) { showList(i, rows[i].item_id ? '' : inp.value); if (rows[i].item_id) inp.select(); } return; }
+    const d = e.target.closest('[data-li=del]'); if (!d) return; closeList(); rows.splice(+d.closest('.line').dataset.i, 1); draw(); sync();
+  };
+  for (const b of Object.values(boxes)) {
+    b.addEventListener('input', onInput); b.addEventListener('keydown', onKey); b.addEventListener('click', onClick);
+    b.addEventListener('mousedown', e => { if (e.target.closest('.pick-list')) e.preventDefault(); }); // не терять фокус поля до выбора
+    b.addEventListener('focusin', e => { if (e.target.dataset.li === 'item') { const i = +e.target.closest('.line').dataset.i; if (open !== i) showList(i, rows[i].item_id ? '' : e.target.value); } });
+    b.addEventListener('focusout', e => { if (e.target.dataset.li === 'item') { const idx = +e.target.closest('.line').dataset.i; setTimeout(() => { if (open === idx && document.activeElement !== inputOf(idx)) closeList(); if (e.target.isConnected && document.activeElement !== e.target) { const line = e.target.closest('.line'); if (line && !rows[+line.dataset.i]?.item_id && e.target.value.trim() && !$('.line-warn', line)) line.insertAdjacentHTML('beforeend', '<div class="line-warn">Выберите позицию из списка</div>'); } }, 150); } });
+  }
+  const add = kind => { closeList(); rows.push({ item_id: '', qty: 0, kind }); draw(); $$('[data-li=item]', boxes[kind]).at(-1)?.focus(); };
   $('#line-add', form).onclick = () => add('flower');
   $('#mat-add', form).onclick = () => add('material');
-  form.addEventListener('click', e => { if (e.target.id === 'price-accept') { price.value = Math.max(0, total() - (+$('#f-bonus_used', form)?.value || 0)); price.dispatchEvent(new Event('input', { bubbles: true })); paintSum(); } });
-  price.addEventListener('input', paintSum);
+  // «Изменить цену»: своя цена или скидка в % от расчётной; «Вернуть расчётную» — снова по составу. Изменение пишется в историю заказа
+  hint.addEventListener('click', e => {
+    if (e.target.id === 'price-change') { auto = false; paintSum(); price.focus(); price.select(); }
+    if (e.target.id === 'price-reset') { auto = true; const p = $('#price-pct', hint); if (p) p.value = ''; follow(); price.focus(); }
+  });
+  hint.addEventListener('input', e => {
+    if (e.target.id !== 'price-pct') return;
+    const pc = Math.max(0, Math.min(100, parseFloat(String(e.target.value).replace(',', '.')) || 0));
+    fromPct = true; price.value = Math.max(0, Math.round(calc() * (100 - pc) / 100) - bonus()); fire(price); fromPct = false;
+  });
+  price.addEventListener('input', () => {
+    // своя цена, введённая вручную (или скидка постоянного клиента) — режим «своя»; совпала с расчётной — снова «расчётная»
+    const c = calc();
+    if (!following && (c > 0 ? (+price.value || 0) + bonus() !== c : price.value !== '')) auto = false;
+    if (!fromPct) { const p = $('#price-pct', hint); if (p && document.activeElement !== p) p.value = ''; }
+    paintSum();
+  });
   form.addEventListener('bonus:changed', paintSum);
+  form.addEventListener('pack:changed', follow);
   form.addEventListener('lines:reset', () => { rows = JSON.parse(hidden.value || '[]'); draw(); });
-  const loadStock = () => api('GET', '/stock' + (form.dataset.branch ? '?branch=' + form.dataset.branch : '')).then(r => { stock = r.items; loaded = true; draw(); }).catch(() => { sumEl.textContent = 'Склад не загрузился — состав можно описать текстом'; });
+  const loadStock = () => api('GET', '/stock' + (form.dataset.branch ? '?branch=' + form.dataset.branch : '')).then(r => { stock = r.items; loaded = true; draw(); follow(); }).catch(() => { sumEl.textContent = 'Склад не загрузился — состав можно описать текстом'; });
   form.addEventListener('branch:changed', () => { rows = rows.filter(r => !r.item_id); loaded = false; draw(); loadStock(); });
+  document.addEventListener('click', e => { if (open >= 0 && !e.target.closest('.pick')) closeList(); });
   loadStock();
   draw();
 }
@@ -603,7 +738,7 @@ function bindLoyalty(form) {
   box.addEventListener('click', e => {
     const dsc = e.target.closest('[data-disc]'), bm = e.target.closest('[data-bmax]');
     if (dsc) {
-      const pct = +dsc.dataset.disc, base = +form.dataset.linesTotal || gross();
+      const pct = +dsc.dataset.disc, base = +form.dataset.calcPrice || gross();
       if (!base) { toast('Сначала укажите сумму или состав', 'bad'); price.focus(); return; }
       const g = Math.round(base * (100 - pct) / 100);
       price.value = Math.max(0, g - (+bonus.value || 0)); fire(price); form.dispatchEvent(new Event('bonus:changed'));
@@ -618,6 +753,7 @@ function bindOrderForm(root, saved) {
   const fb = $('#f-branch', root);
   if (fb) fb.onchange = () => { form.dataset.branch = fb.value; form.dispatchEvent(new Event('branch:changed')); toast(`Склад точки «${brName(fb.value)}»: состав выберите заново`); };
   bindDays(root);
+  bindPack(form);
   bindLines(form, saved);
   bindAddr(form);
   bindLoyalty(form);
@@ -966,7 +1102,7 @@ pages.new = async () => {
   const of = bindOrderForm(root);
   // сводка под перепиской: на широком экране заполняет пустое место и помогает сверить заказ перед сохранением
   const sumRow = (cls, label, val) => `<div class="osum-r ${cls}"><span>${label}</span><b>${val || '<span class="muted">—</span>'}</b></div>`;
-  const pickedLines = () => $$('#lines-box .line, #mat-box .line', form).map(l => { const o = $('select', l); return o.value ? { name: o.selectedOptions[0].text.split(' — ')[0], qty: $('[data-li=qty]', l).value } : null; }).filter(Boolean);
+  const pickedLines = () => $$('#lines-box .line, #mat-box .line', form).map(l => { const o = $('[data-li=item]', l); return o.dataset.picked ? { name: o.value, qty: $('[data-li=qty]', l).value } : null; }).filter(Boolean);
   const paintOsum = () => {
     if (!$('#osum') || !form.isConnected) return; // уже ушли со страницы
     const v = collect(form), t = +form.dataset.linesTotal || 0, pr = +v.price || 0, picked = pickedLines();
@@ -987,7 +1123,7 @@ pages.new = async () => {
   const paint = () => {
     for (const f of FIELDS) {
       const w = $(`[data-fld="${f.k}"]`, form); if (!w) continue;
-      const tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form).value.trim();
+      const tag = $(`[data-tag="${f.k}"]`, form), val = $(`[data-f="${f.k}"]`, form)?.value.trim(); if (!tag) continue;
       w.classList.remove('s-chat', 's-check'); tag.className = 'tag'; tag.textContent = '';
       if (st.tags[f.k] === 'chat' && val) { w.classList.add('s-chat'); tag.classList.add('chat'); tag.textContent = 'из чата'; }
       else if (st.tags[f.k] === 'check' && val) { w.classList.add('s-check'); tag.classList.add('check'); tag.textContent = 'проверьте'; }
@@ -1491,7 +1627,7 @@ pages.stock = async (_, my) => {
   view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', isM ? '<a class="btn pri" href="#receive">Приход по накладной</a><button class="btn" id="addItem">+ Позиция</button>' : '') + `<div id="list">${skeleton(4)}</div><details style="margin-top:16px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>`;
   const draw = () => {
     const low = items.filter(i => i.low).length;
-    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div><div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}` : ''}</div></div>
+    $('#list').innerHTML = items.length ? `${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div>${i.aliases ? `<div class="muted small">также: ${esc(i.aliases)}</div>` : ''}<div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}` : ''}</div></div>
       <div style="text-align:right;min-width:70px"><b style="font-size:20px">${i.qty}</b> <span class="muted">${esc(i.unit)}</span></div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
       : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
   };
@@ -1505,11 +1641,11 @@ pages.stock = async (_, my) => {
       if (!(qty > 0)) { $('#merr').textContent = 'Введите количество больше нуля'; return false; }
       try { await api('POST', `/stock/${item.id}/${kind === 'off' ? 'writeoff' : 'receive'}`, { qty, reason: $('#why').value.trim() || (kind === 'off' ? 'Другое' : 'Поставка'), ...(kind === 'off' ? {} : { cost: $('#cost').value.trim() || null }) }); close(); toast(kind === 'off' ? 'Списано' : 'Принято', 'good'); await load(); if ($('#movesBox').open) loadMoves(); }
       catch (e) { $('#merr').textContent = errMsg(e); return false; } } }] });
-  const priceModal = item => modal({ title: `Цена: ${item.name}`, body: `<div class="fld"><label for="pr">Цена продажи за ${esc(item.unit)}, ₸</label><input id="pr" type="number" min="0" step="100" inputmode="numeric" value="${item.price || ''}" placeholder="0"><div class="hint">Из этой цены считается сумма букета, когда цветок выбран в заказе. Цены в уже сохранённых заказах не меняются.</div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('pk', item.kind)}<div class="hint">Материалы списываются со склада, но в цену букета не входят.</div></div><div class="errtxt" id="merr" role="alert"></div>`,
-    actions: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'pri', stay: true, onClick: async close => { try { await api('PATCH', `/stock/${item.id}`, { price: $('#pr').value.trim() || 0, kind: $('[name=pk]:checked').value }); close(); toast('Сохранено', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.price || errMsg(e); return false; } } }] });
+  const priceModal = item => modal({ title: `Цена: ${item.name}`, body: `<div class="fld"><label for="pr">Цена продажи за ${esc(item.unit)}, ₸</label><input id="pr" type="number" min="0" step="100" inputmode="numeric" value="${item.price || ''}" placeholder="0"><div class="hint">Из этой цены считается сумма букета, когда цветок выбран в заказе. Цены в уже сохранённых заказах не меняются.</div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('pk', item.kind)}<div class="hint">Материалы списываются со склада, но в цену букета не входят.</div></div><div class="fld"><label for="pa">Другие названия <span class="muted">— необязательно</span></label><input id="pa" type="text" maxlength="200" value="${esc(item.aliases || '')}" placeholder="диантус, carnation"><div class="hint">Через запятую. По ним цветок тоже найдётся в заказе</div></div><div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'pri', stay: true, onClick: async close => { try { await api('PATCH', `/stock/${item.id}`, { price: $('#pr').value.trim() || 0, kind: $('[name=pk]:checked').value, aliases: $('#pa').value }); close(); toast('Сохранено', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.price || errMsg(e); return false; } } }] });
   $('#list').onclick = e => { const o = e.target.closest('[data-off]'), r = e.target.closest('[data-recv]'), pr = e.target.closest('[data-price]'); if (o) op('off', items.find(i => i.id === o.dataset.off)); if (r) op('in', items.find(i => i.id === r.dataset.recv)); if (pr) priceModal(items.find(i => i.id === pr.dataset.price)); };
-  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="fld"><label for="np">Цена продажи, ₸</label><input id="np" type="number" min="0" step="100" inputmode="numeric" placeholder="0"></div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('nk')}</div>${multi() && !S.myBranch ? `<div class="fld"><label for="nbr">Точка</label><select id="nbr">${brOptions(S.branch || S.branches[0].id)}</select></div>` : ''}<div class="errtxt" id="merr" role="alert"></div>`,
-    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { branch_id: $('#nbr')?.value || S.branch || undefined, name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт', price: $('#np').value.trim() || 0, kind: $('[name=nk]:checked').value }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || e.fields?.price || errMsg(e); return false; } } }] }));
+  $('#addItem')?.addEventListener('click', () => modal({ title: 'Новая позиция', body: `<div class="fld"><label for="nm">Название</label><input id="nm" type="text" maxlength="80" placeholder="Эустома белая"></div><div class="grid2"><div class="fld"><label for="nq">Сейчас на складе</label><input id="nq" type="number" min="0" value="0"></div><div class="fld"><label for="nmin">Минимум</label><input id="nmin" type="number" min="0" value="5"></div><div class="fld"><label for="nu">Единица</label><input id="nu" type="text" value="шт" maxlength="10"></div><div class="fld"><label for="np">Цена продажи, ₸</label><input id="np" type="number" min="0" step="100" inputmode="numeric" placeholder="0"></div></div><div class="fld"><span class="lbl">Тип</span>${kindSelect('nk')}</div><div class="fld"><label for="na">Другие названия <span class="muted">— необязательно</span></label><input id="na" type="text" maxlength="200" value="" placeholder="диантус, carnation"><div class="hint">Через запятую. По ним цветок тоже найдётся в заказе</div></div>${multi() && !S.myBranch ? `<div class="fld"><label for="nbr">Точка</label><select id="nbr">${brOptions(S.branch || S.branches[0].id)}</select></div>` : ''}<div class="errtxt" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', '/stock', { branch_id: $('#nbr')?.value || S.branch || undefined, name: $('#nm').value.trim(), qty: $('#nq').value || 0, min_qty: $('#nmin').value || 0, unit: $('#nu').value.trim() || 'шт', price: $('#np').value.trim() || 0, kind: $('[name=nk]:checked').value, aliases: $('#na').value }); close(); toast('Позиция добавлена', 'good'); await load(); } catch (e) { $('#merr').textContent = e.fields?.name || e.fields?.qty || e.fields?.price || errMsg(e); return false; } } }] }));
   const loadMoves = async () => { const r = await api('GET', '/stock/moves' + brQ('?')); $('#moves').innerHTML = r.moves.length ? `<div class="card" style="padding:4px 18px">${r.moves.map(m => `<div class="list-row"><div><b>${esc(m.item)}</b> <span class="${m.delta < 0 ? 'badge b-alert' : 'badge b-ready'}">${m.delta > 0 ? '+' : ''}${m.delta} ${esc(m.unit)}</span><div class="muted small">${esc(m.reason)} · ${esc(m.actor_name)}</div></div><span class="muted small">${fmtWhen(m.at)}</span></div>`).join('')}</div>` : '<p class="muted">Движений пока нет</p>'; };
   $('#movesBox').ontoggle = e => { if (e.target.open) loadMoves().catch(x => toast(errMsg(x), 'bad')); };
   S.pollFn = load; startPoll(load, 15000); await load();

@@ -35,8 +35,8 @@ def demo(pg, role):
 
 
 def pick(pg, box, name, qty=None):
-    sel = pg.locator(f"{box} [data-li=item]").last
-    sel.select_option(label=next(o for o in sel.locator("option").all_inner_texts() if o.startswith(name)))
+    pg.locator(f"{box} [data-li=item]").last.type(name)
+    pg.locator(f"{box} .pick-list:not(.hide) [role=option]").filter(has_text=name).first.click()
     if qty is not None:
         pg.locator(f"{box} [data-li=qty]").last.fill(str(qty))
 
@@ -87,11 +87,10 @@ with sync_playwright() as p:
     mg.click("#line-add"); pick(mg, "#lines-box", "Розы красные", 10)
     mg.click("#line-add"); pick(mg, "#lines-box", "Эустома белая", 3)
     mg.click("#mat-add"); pick(mg, "#mat-box", "Бумага крафт", 1)
-    check("цена сама не ставится", mg.input_value("#f-price") == "")
+    check("цена сразу расчётная по цветам", mg.input_value("#f-price") == "12600", mg.input_value("#f-price"))
     check("по цветам: 10×900 + 3×1200 = 12 600 (бумага не входит)", wait_text(mg, "#lines-sum", "По цветам: 12 600 ₸"), norm(mg.inner_text("#lines-sum")))
-    mg.click("#price-accept")
-    check("«Принять» ставит цену по цветам", mg.input_value("#f-price") == "12600")
-    mg.fill("#f-price", "14000"); mg.dispatch_event("#f-price", "input")
+    check("цена закрыта, рядом «Изменить цену»", mg.get_attribute("#f-price", "readonly") is not None and mg.locator("#price-change").count() == 1)
+    mg.click("#price-change"); mg.fill("#f-price", "14000")
     check("своя цена: видно наценку", wait_text(mg, "#price-hint", "наценка +11,1 % (+1 400 ₸)"), norm(mg.inner_text("#price-hint")))
     mg.fill("#f-services", "Доставка за город")
     mg.fill("#f-name", "Тест Отзывов"); mg.fill("#f-phone", "+7 701 444 55 66"); mg.fill("#f-due_time", "12:00")
@@ -132,7 +131,7 @@ with sync_playwright() as p:
     ph = b.new_page(**p.devices["iPhone 13"]); ph.on("pageerror", lambda e: errs.append(str(e)))
     demo(ph, "manager"); ph.goto(BASE + "/#new"); ph.wait_for_selector("#form")
     ph.click("#line-add"); pick(ph, "#lines-box", "Розы красные", 5)
-    w = ph.evaluate("[document.documentElement.scrollWidth, innerWidth, document.querySelector('#lines-box select').getBoundingClientRect().width]")
+    w = ph.evaluate("[document.documentElement.scrollWidth, innerWidth, document.querySelector('#lines-box [data-li=item]').getBoundingClientRect().width]")
     check("телефон: без горизонтальной прокрутки, название цветка во всю ширину", w[0] <= w[1] and w[2] > 250, w)
     check("нет ошибок в консоли", not errs, errs[:3])
     b.close()
