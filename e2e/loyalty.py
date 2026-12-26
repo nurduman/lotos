@@ -100,8 +100,9 @@ with sync_playwright() as p:
     # директор: правила бонусов (в демо — только просмотр) и ручное начисление
     dr = b.new_page(viewport={"width": 1366, "height": 900}); dr.on("pageerror", lambda e: errs.append(str(e)))
     demo(dr, "director")
-    dr.goto(BASE + "/#channels"); dr.wait_for_selector("#loyset")
-    check("директор: правила бонусов видны, в демо не меняются", dr.input_value("#cb") == "5" and dr.is_disabled("#cb") and dr.query_selector("#loyf button") is None)
+    dr.goto(BASE + "/#clients"); dr.wait_for_selector("#loyBtn"); dr.click("#loyBtn"); dr.wait_for_selector("#cb")
+    check("директор: правила бонусов в «Клиентах», в демо не меняются", dr.input_value("#cb") == "5" and dr.is_disabled("#cb") and dr.locator(".modal button", has_text="Сохранить").count() == 0)
+    dr.keyboard.press("Escape"); dr.wait_for_timeout(300)
     dr.goto(BASE + "/#clients"); dr.wait_for_selector("#list .list-row"); dr.fill("#q", "Нурлан")
     dr.wait_for_selector("a.list-row:has-text('Нурлан')"); dr.locator("a.list-row", has_text="Нурлан").click(); dr.wait_for_selector("#loy")
     dr.click("#loy summary"); dr.fill("#bon-d", "500"); dr.click("#bonf button[type=submit]")

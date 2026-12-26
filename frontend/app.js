@@ -930,6 +930,7 @@ function orderCard(o, withDay) {
   if (debt) flags.push(`<span class="badge b-unpaid">${o.pay === 'Предоплата' ? esc(payText(o)) : `Не оплачено · ${money(left)}`}</span>`);
   flags.push(`<span class="badge b-ch">${esc(o.channel)}</span>`);
   if (brTag(o.branch_id)) flags.push(brTag(o.branch_id));
+  if (o.reopened) flags.push('<span class="badge b-reopen" title="Директор возвращал заказ из «Выполнен» — причина в истории">Был возвращён</span>');
   return `<a class="oc${debt ? ' debt' : ''}${debt && ['delivery', 'done'].includes(o.status) ? ' hot' : ''}" href="#order/${o.id}" data-id="${o.id}" draggable="false"><div class="row between"><span class="t">${o.due_time}${withDay ? `<span class="muted small" style="font-weight:500;margin-left:6px">${fmtDay(o.due_date)}</span>` : ''}</span><span class="num">№${o.number}</span></div>
     <div class="who">${esc(o.name)}</div>${o.recipient_name ? `<div class="to">Получатель: ${esc(o.recipient_name)}</div>` : ''}<div class="what">${esc(itemsText(o))}</div><div class="flags">${flags.join('')}</div></a>`;
 }
@@ -1308,6 +1309,8 @@ pages.order = async (id, my) => {
     if (o.unsent) alerts += `<div class="alert warn"><b>Флорист ещё не знает об изменениях</b>${diffHtml(d.unsent_changes.flatMap(e => e.changes))}<div style="margin-top:10px"><button class="btn pri sm" data-act="send">Отправить флористу</button></div></div>`;
     else if (o.unread) alerts += '<div class="alert info"><b>Флорист ещё не прочитал изменения</b>Когда прочитает, здесь и в журнале появится отметка.</div>';
     if (o.status === 'cancelled') alerts += '<div class="alert bad"><b>Заказ отменён</b>Его можно вернуть в работу.</div>';
+    if (o.reopened) alerts += `<div class="alert bad reopen-mark"><b>Заказ возвращали из «Выполнен»${o.reopened > 1 ? ` — ${o.reopened} ${plural(o.reopened, 'раз', 'раза', 'раз')}` : ''}</b>Кто и почему — в истории ниже, красным.</div>`;
+    if (o.status === 'done' && S.user.role !== 'director') alerts += '<p class="muted small reopen-hint">Если заказ отмечен выполненным по ошибке, вернуть его может только директор.</p>';
     if (o.question === 'open') alerts += `<div class="alert warn" id="qbox"><b>Флорист спрашивает</b>${qaThread(d.events.slice(-6))}
       <div class="fld" style="margin:10px 0 8px"><label for="ans">Ваш ответ</label><textarea id="ans" rows="2" maxlength="300" placeholder="Например: да, замените на бордовые"></textarea></div>
       <div class="chips" style="margin-bottom:10px">${['Да, можно', 'Нет, оставьте как в заказе', 'Сейчас позвоню'].map(t => `<button type="button" class="chip" data-quick="${esc(t)}">${esc(t)}</button>`).join('')}</div>
@@ -1319,6 +1322,7 @@ pages.order = async (id, my) => {
     if (o.status === 'ready') acts.push(['delivery', 'Передать в доставку', 'pri'], ['done', 'Выдан клиенту', '']);
     if (o.status === 'delivery') acts.push(['done', 'Доставлен', 'pri']);
     if (o.status === 'cancelled') acts.push(['restore', 'Вернуть в работу', 'pri']);
+    if (o.status === 'done' && S.user.role === 'director') acts.push(['reopen', 'Вернуть из выполненных', 'danger']);
     if (!closed) acts.push(['edit', 'Изменить', ''], ['cancel', 'Отменить заказ', 'danger']);
     const kv = (k, v) => `<dt>${k}</dt><dd>${v || '<span class="muted">—</span>'}</dd>`;
     const SN = { client: 1, recipient: 2, delivery: 3, bouquet: 4 };
@@ -1357,6 +1361,7 @@ pages.order = async (id, my) => {
         })();
       }
       else if (a === 'edit') startEdit();
+      else if (a === 'reopen') reopenModal(d.order, load);
       else if (a === 'pay') payModal();
       else if (a === 'branch') modal({ title: `Перенести заказ №${o.number}`, body: `<div class="fld"><label for="mv-br">Какая точка соберёт заказ</label><select id="mv-br">${brOptions(o.branch_id)}</select></div><p class="muted small">Цветы в составе должны быть со склада этой точки.</p><div class="errtxt" id="merr" role="alert"></div>`,
         actions: [{ label: 'Отмена' }, { label: 'Перенести', cls: 'pri', stay: true, onClick: async close => { try { await api('POST', `/orders/${id}/branch`, { branch_id: $('#mv-br').value }); close(); toast(`Заказ передан в точку «${brName($('#mv-br')?.value) || ''}»`, 'good'); await load(); } catch (x) { $('#merr').textContent = errMsg(x); return false; } } }] });
@@ -1530,18 +1535,95 @@ pages.work = async (id, my) => {
 };
 
 /* ---------- клиенты ---------- */
+S.cf = null;  // фильтр клиентов: живёт, пока открыта вкладка
+const CF_MSG = 'Здравствуйте, {имя}! Это студия «{студия}». ';
+const cfDefaults = () => ({ sum_min: '', sum_max: '', from: `${(S.today || '').slice(0, 4)}-01-01`, to: S.today, orders_min: '', idle_days: '', flower: '', sort: 'sum', msg: CF_MSG });
 pages.clients = async (_, my) => {
-  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал') + `<div id="rem" style="margin-bottom:14px"></div><div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента"></div><div id="list">${skeleton(4)}</div>`;
+  const f = S.cf || cfDefaults(), dir = S.user.role === 'director';
+  const presets = [['big', '100 000 ₸ и больше за год'], ['lost', 'Не заказывали 90 дней'], ['loyal', '3 заказа и больше за год']];
+  view().innerHTML = pageHead('Клиенты', 'Все, кто хоть раз заказывал', dir ? '<button class="btn" id="loyBtn">Бонусы и скидки</button>' : '') + `<div id="rem" style="margin-bottom:14px"></div>
+    <details class="card cf" id="cf" ${S.cf ? 'open' : ''}><summary><b>Подобрать клиентов</b> <span class="muted small">— кому написать о свежей поставке или напомнить о себе</span></summary>
+      <div class="chips cf-pre">${presets.map(([k, l]) => `<button type="button" class="chip" data-pre="${k}">${l}</button>`).join('')}</div>
+      <form id="cff" class="cf-grid" novalidate>
+        <div class="fld" data-fld="sum_min"><label for="cf-min">Сумма выполненных заказов от, ₸</label><input id="cf-min" data-c="sum_min" type="text" inputmode="numeric" placeholder="100 000" value="${esc(f.sum_min)}"></div>
+        <div class="fld" data-fld="sum_max"><label for="cf-max">до, ₸</label><input id="cf-max" data-c="sum_max" type="text" inputmode="numeric" placeholder="без ограничения" value="${esc(f.sum_max)}"></div>
+        <div class="fld" data-fld="from"><label for="cf-from">За период с</label><input id="cf-from" data-c="from" type="date" value="${esc(f.from)}"></div>
+        <div class="fld" data-fld="to"><label for="cf-to">по</label><input id="cf-to" data-c="to" type="date" value="${esc(f.to)}"></div>
+        <div class="fld" data-fld="orders_min"><label for="cf-cnt">Заказов за период от</label><input id="cf-cnt" data-c="orders_min" type="number" min="0" inputmode="numeric" placeholder="1" value="${esc(f.orders_min)}"></div>
+        <div class="fld" data-fld="idle_days"><label for="cf-idle">Не заказывали, дней</label><input id="cf-idle" data-c="idle_days" type="number" min="1" inputmode="numeric" placeholder="например 90" value="${esc(f.idle_days)}"></div>
+        <div class="fld" data-fld="flower"><label for="cf-fl">Цветок в составе</label><input id="cf-fl" data-c="flower" type="text" maxlength="40" placeholder="пионы" value="${esc(f.flower)}"><div class="hint">Из позиций склада в заказе</div></div>
+        <div class="fld"><label for="cf-sort">Сначала</label><select id="cf-sort" data-c="sort"><option value="sum" ${f.sort === 'sum' ? 'selected' : ''}>Больше сумма</option><option value="last" ${f.sort === 'last' ? 'selected' : ''}>Недавно заказывали</option></select></div>
+        <div class="fld cf-msg"><label for="cf-msg">Заготовка сообщения</label><textarea id="cf-msg" data-c="msg" rows="2" maxlength="500">${esc(f.msg)}</textarea><div class="hint">{имя} заменится на имя клиента. Пишете каждому сами, по одному — без рассылок.</div></div>
+        <div class="form-actions cf-act"><button class="btn pri" type="submit">Показать</button><button class="btn ghost" type="button" id="cf-reset">Сбросить</button></div>
+      </form></details>
+    <div class="toolbar"><input class="search" type="search" id="q" placeholder="Имя или телефон" aria-label="Поиск клиента" ${S.cf ? 'disabled' : ''}></div><div id="list">${skeleton(4)}</div>`;
+  const plain = c => `<a class="list-row" href="#client/${c.id}" style="color:inherit"><div class="grow"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))}${c.last_order ? ` · последний заказ ${fmtDay(c.last_order)}` : ''}</div></div><div style="text-align:right"><b>${c.orders_count} зак.</b><div class="muted small">${money(c.total)}</div></div></a>`;
+  const msgFor = c => (S.cf.msg || '').replaceAll('{имя}', c.name.split(' ')[0]).replaceAll('{студия}', S.tenant.name);
+  const hit = c => `<div class="list-row cf-row"><a class="grow" href="#client/${c.id}" style="color:inherit"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))} · ${c.last_order ? `последний заказ ${fmtDay(c.last_order)}` : 'заказов нет'}${c.bonus > 0 ? ` · бонусов ${c.bonus}` : ''}</div></a>
+      <div class="cf-sum"><b>${money(c.total)}</b><div class="muted small">${c.orders_count} ${plural(c.orders_count, 'заказ', 'заказа', 'заказов')}</div></div>
+      <a class="btn sm" href="${esc(waLink(c.phone, msgFor(c)))}" target="_blank" rel="noopener" aria-label="Написать ${esc(c.name)} в WhatsApp">WhatsApp</a></div>`;
   const load = async () => {
     if (stale(my) || !$('#q')) return; // поиск отложен на 0,3 с — за это время могли уйти на другую страницу
+    if (S.cf) {
+      const qs = new URLSearchParams(Object.entries(S.cf).filter(([k, v]) => k !== 'msg' && String(v).trim() !== '').map(([k, v]) => [k, String(v).replace(/\s/g, k === 'flower' ? ' ' : '')]));
+      if (![...qs.keys()].some(k => !['sort', 'from', 'to'].includes(k))) qs.set('sum_min', '0');
+      let r; try { r = await api('GET', '/clients?' + qs); } catch (e) { if (e.fields) fieldErrors($('#cff'), e.fields); $('#list').innerHTML = ''; toast(errMsg(e), 'bad'); return; }
+      if (stale(my)) return; fieldErrors($('#cff'), {});
+      const sum = r.clients.reduce((a, c) => a + c.total, 0);
+      $('#list').innerHTML = r.clients.length ? `<p class="small cf-count"><b>${r.clients.length} ${plural(r.clients.length, 'клиент', 'клиента', 'клиентов')}</b> · заказы за ${fmtDay(r.filter.from)} — ${fmtDay(r.filter.to)} на ${money(sum)}${r.clients.length >= 500 ? ' · показаны первые 500' : ''}</p><div class="card" style="padding:4px 18px">${r.clients.map(hit).join('')}</div>`
+        : '<div class="card empty"><b>Под фильтр никто не подходит</b>Уменьшите сумму или расширьте период.</div>';
+      return;
+    }
     const q = $('#q').value.trim(); const r = await api('GET', '/clients' + (q ? '?q=' + encodeURIComponent(q) : '')); if (stale(my)) return;
-    $('#list').innerHTML = r.clients.length ? `<div class="card" style="padding:4px 18px">${r.clients.map(c => `<a class="list-row" href="#client/${c.id}" style="color:inherit"><div class="grow"><b>${esc(c.name)}</b><div class="muted small">${esc(fmtPhone(c.phone))}${c.last_order ? ` · последний заказ ${fmtDay(c.last_order)}` : ''}</div></div><div style="text-align:right"><b>${c.orders_count} зак.</b><div class="muted small">${money(c.total)}</div></div></a>`).join('')}</div>`
+    $('#list').innerHTML = r.clients.length ? `<div class="card" style="padding:4px 18px">${r.clients.map(plain).join('')}</div>`
       : `<div class="card empty"><b>${q ? 'Никого не нашли' : 'Клиентов пока нет'}</b>Клиенты появляются автоматически при создании заказа.</div>`;
   };
+  const read = () => Object.fromEntries($$('#cff [data-c]').map(i => [i.dataset.c, i.value.trim()]));
+  const fill = v => $$('#cff [data-c]').forEach(i => { i.value = v[i.dataset.c] ?? ''; });
+  $('#cff').onsubmit = e => { e.preventDefault(); S.cf = read(); $('#q').disabled = true; $('#q').value = ''; load(); };
+  $('#cf-reset').onclick = () => { S.cf = null; fill(cfDefaults()); fieldErrors($('#cff'), {}); $('#q').disabled = false; load(); };
+  $('.cf-pre').onclick = e => {
+    const b = e.target.closest('[data-pre]'); if (!b) return;
+    const y = new Date(Date.UTC(+S.today.slice(0, 4) - 1, +S.today.slice(5, 7) - 1, +S.today.slice(8, 10) + 1)).toISOString().slice(0, 10);
+    const v = { ...cfDefaults(), msg: $('#cf-msg').value, from: y, ...{ big: { sum_min: '100000' }, lost: { idle_days: '90', sort: 'last', from: '2000-01-01' }, loyal: { orders_min: '3' } }[b.dataset.pre] };
+    fill(v); S.cf = read(); $('#q').disabled = true; load();
+  };
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(e => toast(errMsg(e), 'bad')), 300); };
+  if (dir) $('#loyBtn').onclick = () => loyaltySettings();
   remindersBox($('#rem'));
   await load();
 };
+/* Бонусы и скидки (директор) — раньше были в «Каналах и городе» (PRD-4) */
+async function loyaltySettings() {
+  const loy = await api('GET', '/loyalty'), ro = S.tenant.is_demo;
+  modal({ title: 'Бонусы постоянным клиентам', body: `<p class="muted small">За выполненный заказ клиент получает процент от оплаченной суммы бонусами (1 бонус = 1 ₸) и может оплатить ими часть следующего заказа. 0 % — бонусы выключены. Личную скидку клиенту ставят в его профиле.</p>
+      ${ro ? '<p class="muted small">В демо-студии правила не меняются: начисляем 5 %, оплатить можно до 30 % заказа.</p>' : ''}
+      <form id="loyf" novalidate><div class="grid2"><div class="fld" data-fld="cashback_pct"><label for="cb">Начислять, % от оплаты</label><input id="cb" type="text" inputmode="decimal" value="${pctText(loy.cashback_pct)}" ${ro ? 'disabled' : ''}><div class="hint">Например 5 или 2,5; до 30</div></div>
+        <div class="fld" data-fld="bonus_max_pct"><label for="bm">Оплатить бонусами можно до, % заказа</label><input id="bm" type="number" min="0" max="100" inputmode="numeric" value="${loy.bonus_max_pct}" ${ro ? 'disabled' : ''}></div></div></form>`,
+    actions: ro ? [{ label: 'Закрыть' }] : [{ label: 'Отмена' }, { label: 'Сохранить правила', cls: 'pri', stay: true, onClick: async close => {
+      const f = $('#loyf'); fieldErrors(f, {});
+      try { const x = await api('PUT', '/settings/loyalty', { cashback_pct: $('#cb').value, bonus_max_pct: $('#bm').value }); close(); toast(x.enabled ? `Бонусы включены: ${pctText(x.cashback_pct)} %` : 'Бонусы выключены', 'good'); }
+      catch (x) { if (x.fields) fieldErrors(f, x.fields); toast(errMsg(x), 'bad'); return false; }
+    } }] });
+}
+/* Возврат из «Выполнен» (PRD-5): только директор, причина обязательна. Бонусы за заказ откатываются, оплаты и склад не меняются. */
+function reopenModal(o, reload) {
+  const oldMonth = (o.due_date || '').slice(0, 7) < (S.today || '').slice(0, 7);
+  modal({ title: `Вернуть заказ №${o.number} из «Выполнен»?`,
+    body: `<div class="fld"><span class="lbl" id="ro-l">Куда вернуть</span>${seg('ro', [['delivery', 'Доставка'], ['ready', 'Собран']], o.delivery === 'pickup' ? 'ready' : 'delivery', 'Куда вернуть')}</div>
+      <div class="fld" data-fld="reason"><label for="ro-r">Причина <span class="req">*</span></label><textarea id="ro-r" rows="3" maxlength="300" placeholder="Например: менеджер отметил не тот заказ"></textarea><div class="hint">Видна всем в истории заказа и в журнале</div></div>
+      <ul class="small muted ro-what"><li>Бонусы, начисленные клиенту за этот заказ, спишутся${o.bonus_accrued ? ` (${o.bonus_accrued})` : ''}.</li><li>Оплаты и касса не меняются, цветы на склад не возвращаются.</li><li>В истории появится красная метка с вашим именем.</li></ul>
+      ${oldMonth ? `<div class="alert warn" style="margin:8px 0 0"><b>Заказ прошлого месяца</b>Выручка ${esc(fmtDay(o.due_date))} уменьшится, пока заказ снова не станет «Выполнен».</div>` : ''}
+      <div class="errtxt" id="ro-err" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Вернуть', cls: 'danger', stay: true, onClick: async close => {
+      const to = $('[data-seg=ro] [aria-pressed=true]').dataset.val, reason = $('#ro-r').value.trim();
+      if (!reason) { $('#ro-err').textContent = 'Напишите причину'; $('#ro-r').focus(); return false; }
+      try { await api('POST', `/orders/${o.id}/reopen`, { status: to, reason }); close(); toast(`№${o.number} возвращён: ${STATUS[to]}`, 'good'); await reload(); }
+      catch (x) { $('#ro-err').textContent = x.fields?.reason || x.fields?.status || errMsg(x); return false; }
+    } }] });
+  $('[data-seg=ro]').onclick = e => { const b = e.target.closest('[data-val]'); if (!b) return; $$('[data-seg=ro] button').forEach(x => x.setAttribute('aria-pressed', x === b)); };
+  setTimeout(() => $('#ro-r')?.focus(), 50);
+}
 /* Повтор заказа: всё, кроме даты, времени и оплаты; можно подменить получателя или дату */
 const prefillOf = (o, extra = {}) => ({ name: o.name, phone: fmtPhone(o.phone), recipient_name: o.recipient_name, recipient_phone: fmtPhone(o.recipient_phone), delivery: o.delivery,
   addr: o.addr, addr_parts: o.addr_parts, items: o.items, lines: o.lines, svc: o.svc, pack: o.pack, card: o.card, comment: o.comment, price: o.price || '', channel: o.channel, ...extra });
@@ -1551,15 +1633,24 @@ const dateTitle = x => `${x.title}${x.recipient_name && !x.title.toLowerCase().i
 async function remindersBox(box, { compact = false } = {}) {
   let r; try { r = await api('GET', '/reminders', undefined, { retry: false }); } catch { box.innerHTML = ''; return; }
   if (!box.isConnected) return;
-  const items = r.items, due = items.filter(x => x.due), shown = compact ? due : items;
-  if (!items.length) { box.innerHTML = compact ? '' : '<div class="card empty"><b>В ближайшие две недели праздников нет</b>Добавляйте дни рождения и годовщины в профиль клиента — здесь появится напоминание.</div>'; return; }
+  const items = r.items, due = items.filter(x => x.due), shown = compact ? due : items, anniv = r.anniv || [];
+  if (!items.length && !anniv.length) { box.innerHTML = compact ? '' : '<div class="card empty"><b>В ближайшие две недели праздников нет</b>Добавляйте дни рождения и годовщины в профиль клиента — здесь появится напоминание.</div>'; return; }
   const row = x => `<div class="rem ${x.due ? 'due' : ''}" data-rid="${x.id}"><div class="grow"><b>${esc(daysText(x.days_left))} · ${esc(dateTitle(x))}</b>
       <div class="muted small">Заказчик: <a href="#client/${x.client_id}">${esc(x.client_name)}</a> · ${phoneLink(x.client_phone)} · ${esc(fmtDay(x.next))}</div></div>
     <div class="row wrap"><button class="btn sm pri" data-rnew="${x.id}">Новый заказ</button><a class="btn sm" href="${esc(waLink(x.client_phone, `Здравствуйте, ${x.client_name.split(' ')[0]}! ${fmtDay(x.next)} — ${x.title.toLowerCase()}${x.recipient_name ? ` (${x.recipient_name})` : ''}. Подготовить букет${x.last_order_id ? ', как в прошлый раз' : ''}? Доставим к нужному времени.`))}" target="_blank" rel="noopener">WhatsApp</a><button class="btn sm ghost" data-rdone="${x.id}">Связались</button></div></div>`;
-  box.innerHTML = shown.length || compact === false ? `<div class="card rems"><div class="row between wrap"><h2 style="margin:0">Скоро праздники</h2>${compact && items.length > shown.length ? `<a class="small" href="#clients">ещё ${items.length - shown.length} в ближайшие ${r.days} дней</a>` : ''}</div>${shown.map(row).join('')}</div>`
+  const arow = x => `<div class="rem due anniv" data-aid="${x.id}"><div class="grow"><b>${esc(daysText(x.days_left))} · год с заказа №${x.number}</b>
+      <div class="small">${esc(x.client_name)}${x.recipient_name ? ` → ${esc(x.recipient_name)}` : ''} · ${esc(fmtDay(x.was))}: ${esc(x.lines.length ? x.lines.join(', ') : x.items || 'букет')}</div>
+      <div class="muted small">${phoneLink(x.client_phone)} · похоже на повод: день рождения, годовщина, праздник</div></div>
+    <div class="row wrap"><button class="btn sm pri" data-arep="${x.id}">Повторить заказ</button><a class="btn sm" href="${esc(waLink(x.client_phone, `Здравствуйте, ${x.client_name.split(' ')[0]}! Год назад, ${fmtDay(x.was)}, вы заказывали у нас букет${x.recipient_name ? ` для ${x.recipient_name}` : ''}. Подготовить букет и в этот раз? Доставим к нужному времени.`))}" target="_blank" rel="noopener">WhatsApp</a><button class="btn sm ghost" data-ahide="${x.id}">Скрыть</button></div></div>`;
+  box.innerHTML = shown.length || anniv.length || compact === false ? `<div class="card rems"><div class="row between wrap"><h2 style="margin:0">Скоро праздники</h2>${compact && items.length > shown.length ? `<a class="small" href="#clients">ещё ${items.length - shown.length} в ближайшие ${r.days} дней</a>` : ''}</div>${anniv.map(arow).join('')}${shown.map(row).join('')}</div>`
     : `<p class="small muted rem-more">Скоро праздники: ${items.length} в ближайшие ${r.days} дней — <a href="#clients">посмотреть</a></p>`;
   box.onclick = async e => {
-    const n = e.target.closest('[data-rnew]'), d = e.target.closest('[data-rdone]');
+    const n = e.target.closest('[data-rnew]'), d = e.target.closest('[data-rdone]'), ar = e.target.closest('[data-arep]'), ah = e.target.closest('[data-ahide]');
+    if (ar) {
+      const x = anniv.find(i => i.id === ar.dataset.arep); busy(ar, true);
+      try { const o = (await api('GET', '/orders/' + x.id)).order; S.prefill = { ...prefillOf(o, { price: '' }), due_date: x.next }; go('new'); } catch (err) { busy(ar, false); toast(errMsg(err), 'bad'); }
+    }
+    if (ah) { busy(ah, true); try { await api('POST', `/reminders/anniv/${ah.dataset.ahide}/hide`, {}); toast('Скрыто: по этому заказу больше не напомним', 'good'); remindersBox(box, { compact }); } catch (err) { busy(ah, false); toast(errMsg(err), 'bad'); } }
     if (n) {
       const x = items.find(i => i.id === n.dataset.rnew); busy(n, true);
       try {
@@ -1602,7 +1693,7 @@ function loyaltyCard(L) {
   const dir = S.user.role === 'director';
   return `<div class="card" id="loy"><h2>Бонусы и скидка</h2>
     <div class="loy-bal"><span>Бонусов на счёте</span><b>${pts(L.bonus)}</b></div>
-    <p class="muted small">${+L.cashback_pct ? `Начисляем ${pctText(L.cashback_pct)} % от оплаченных заказов; бонусами можно оплатить до ${L.bonus_max_pct} % заказа. 1 бонус = 1 ₸.` : `Начисление бонусов выключено${dir ? ' — включите в <a href="#channels">«Каналы и город»</a>' : ' (включает директор)'}.`}</p>
+    <p class="muted small">${+L.cashback_pct ? `Начисляем ${pctText(L.cashback_pct)} % от оплаченных заказов; бонусами можно оплатить до ${L.bonus_max_pct} % заказа. 1 бонус = 1 ₸.` : `Начисление бонусов выключено${dir ? ' — включите в <a href="#clients">«Клиенты» → «Бонусы и скидки»</a>' : ' (включает директор)'}.`}</p>
     <form id="discf" class="disc-form" novalidate><div class="fld" data-fld="discount_pct"><label for="disc">Личная скидка, %</label><input id="disc" type="number" min="0" max="50" inputmode="numeric" value="${L.discount_pct || 0}"><div class="hint">Предложим в новом заказе этого клиента; применяет менеджер</div></div><button class="btn" type="submit">Сохранить скидку</button></form>
     ${dir ? `<details class="loy-manual"><summary>Начислить или списать вручную</summary><form id="bonf" novalidate><div class="grid2"><div class="fld" data-fld="delta"><label for="bon-d">Бонусов</label><input id="bon-d" type="number" inputmode="numeric" placeholder="1000 или -500"></div>
       <div class="fld" data-fld="note"><label for="bon-n">Причина</label><input id="bon-n" type="text" maxlength="200" placeholder="Подарок на день рождения"></div></div><button class="btn" type="submit">Провести</button></form></details>` : ''}
@@ -2064,9 +2155,12 @@ pages.cash = async (_, my) => {
 };
 
 /* ---------- журнал, команда, «ещё» ---------- */
+S.logKind = '';
 pages.log = async (_, my) => {
-  const r = await api('GET', '/events'); if (stale(my)) return;
-  view().innerHTML = pageHead('Журнал', 'Вся история заказов, включая ваши действия', '<a class="btn ghost sm" href="#notify">← Уведомления</a>') + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : '<div class="card empty"><b>Пока пусто</b></div>');
+  const r = await api('GET', '/events' + (S.logKind ? '?kind=' + S.logKind : '')); if (stale(my)) return;
+  view().innerHTML = pageHead('Журнал', 'Вся история заказов, включая ваши действия', '<a class="btn ghost sm" href="#notify">← Уведомления</a>')
+    + `<div class="chips" id="logf" style="margin-bottom:12px">${[['', 'Все'], ['reopen', 'Возвраты из «Выполнен»']].map(([k, l]) => `<button class="chip ${S.logKind === k ? 'on' : ''}" data-k="${k}" aria-pressed="${S.logKind === k}">${l}</button>`).join('')}</div>` + (r.events.length ? `<div class="card"><ul class="tl">${r.events.map(e => `<li class="${e.kind}"><div><a href="#order/${e.order_id}"><b>№${e.number}</b></a> · ${esc(e.kind === 'edit' ? 'Изменён' : e.kind === 'question' ? `Вопрос флориста: ${e.text}` : e.kind === 'answer' ? `Ответ менеджера: ${e.text}` : e.text || e.kind)}</div>${['edit', 'payment'].includes(e.kind) ? diffHtml(e.changes) : ''}<div class="when">${esc(e.actor_name)} · ${fmtWhen(e.at)}</div></li>`).join('')}</ul></div>` : `<div class="card empty"><b>${S.logKind ? 'Возвратов не было' : 'Пока пусто'}</b>${S.logKind ? 'Здесь появятся заказы, которые директор вернул из «Выполнен», с причиной.' : ''}</div>`);
+  $('#logf').onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; S.logKind = b.dataset.k; pages.log(_, my); };
 };
 /* Права ролей фиксированы и проверяются на сервере; здесь — понятная таблица, кто что может */
 const RIGHTS = [
@@ -2162,7 +2256,7 @@ pages.integrations = async (_, my) => {
 };
 /* Каналы заказа: свой список студии (директор). Старые заказы сохраняют свой канал, даже если его убрали из списка. */
 pages.channels = async (_, my) => {
-  const [r, loy] = await Promise.all([api('GET', '/settings/channels'), api('GET', '/loyalty')]); if (stale(my)) return;
+  const r = await api('GET', '/settings/channels'); if (stale(my)) return;
   let list = [...r.channels];
   const ro = S.tenant.is_demo;
   const draw = () => {
@@ -2175,11 +2269,7 @@ pages.channels = async (_, my) => {
         <p class="muted small" style="margin-top:12px">Заказы из Kaspi могут приходить сами — подключите магазин на странице <a href="#integrations">«Площадки»</a>.</p></div>
         <div class="card"><h2>Город студии</h2><p class="muted small">С него начинается адрес в новом заказе; подсказки улиц и домов 2GIS — по Алматы и Астане.</p>
           <form id="cityf" class="row" style="margin-top:8px" novalidate><select id="city" aria-label="Город студии" ${ro ? 'disabled' : ''}>${[...new Set([S.tenant.city || 'Алматы', ...(S.tenant.cities || [])])].map(c => `<option ${c === S.tenant.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${ro ? '' : '<button class="btn" type="submit">Сохранить</button>'}</form></div>
-        <div class="card" id="loyset"><h2>Бонусы постоянным клиентам</h2><p class="muted small">За выполненный заказ клиент получает процент от оплаченной суммы бонусами (1 бонус = 1 ₸) и может оплатить ими часть следующего заказа. 0 % — бонусы выключены. Личную скидку клиенту ставят в его профиле.</p>
-          ${ro ? '<p class="muted small">В демо-студии правила не меняются: начисляем 5 %, оплатить можно до 30 % заказа.</p>' : ''}
-          <form id="loyf" novalidate><div class="grid2"><div class="fld" data-fld="cashback_pct"><label for="cb">Начислять, % от оплаты</label><input id="cb" type="text" inputmode="decimal" value="${pctText(loy.cashback_pct)}" ${ro ? 'disabled' : ''}><div class="hint">Например 5 или 2,5; до 30</div></div>
-            <div class="fld" data-fld="bonus_max_pct"><label for="bm">Оплатить бонусами можно до, % заказа</label><input id="bm" type="number" min="0" max="100" inputmode="numeric" value="${loy.bonus_max_pct}" ${ro ? 'disabled' : ''}></div></div>
-            ${ro ? '' : '<button class="btn" type="submit">Сохранить правила</button>'}</form></div></div>`;
+        <div class="card"><h2>Бонусы постоянным клиентам</h2><p class="muted small">Правила бонусов теперь в <a href="#clients">«Клиентах»</a> → «Бонусы и скидки».</p></div></div>`;
   };
   const add = v => { v = v.trim().replace(/\s+/g, ' '); if (!v) return; if (list.some(c => c.toLowerCase() === v.toLowerCase())) return toast('Такой канал уже есть'); list.push(v.slice(0, 30)); draw(); };
   view().onclick = async e => {
@@ -2195,12 +2285,6 @@ pages.channels = async (_, my) => {
     }
   };
   view().onsubmit = async e => {
-    if (e.target.id === 'loyf') {
-      e.preventDefault(); const f = e.target, b = $('button', f); fieldErrors(f, {}); busy(b, true);
-      try { const x = await api('PUT', '/settings/loyalty', { cashback_pct: $('#cb').value, bonus_max_pct: $('#bm').value }); Object.assign(loy, x); toast(x.enabled ? `Бонусы включены: ${pctText(x.cashback_pct)} %` : 'Бонусы выключены', 'good'); }
-      catch (x) { if (x.fields) fieldErrors(f, x.fields); toast(errMsg(x), 'bad'); } finally { busy(b, false); }
-      return;
-    }
     if (e.target.id === 'cityf') {
       e.preventDefault(); const b = $('button', e.target); busy(b, true);
       try { S.tenant.city = (await api('PUT', '/settings/city', { city: $('#city').value })).city; toast('Город студии сохранён', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } finally { busy(b, false); }
@@ -2243,9 +2327,10 @@ pages.services = async (_, my) => {
 pages.more = async () => {
   const row = (h, l) => `<a class="list-row" href="#${h}" style="color:inherit"><b>${l}</b><span>›</span></a>`, role = S.user.role;
   const inTabs = tabsFor(role).map(x => x[0]);
-  const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[1]]),
-    ...(isMgr() ? [['roles', 'Роли и права']] : []), ...(role === 'director' ? [['services', 'Услуги и цены'], ['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : [])];
-  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}<div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
+  const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[1]])];
+  const setup = [...(role === 'director' ? [['services', 'Услуги и цены'], ['clients', 'Бонусы и скидки — в «Клиентах»'], ['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : []), ...(isMgr() ? [['roles', 'Роли и права']] : [])];
+  view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}</div>`
+    + (setup.length ? `<h2 class="more-h">Настройки студии</h2><div class="card" style="padding:4px 18px">${setup.map(([h, l]) => row(h, l)).join('')}</div>` : '') + `<div class="card" style="padding:4px 18px"><div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
 };
 
