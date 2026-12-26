@@ -75,7 +75,7 @@ with sync_playwright() as p:
     check("самовывоз прячет адрес", not pg.is_visible("#ap-street"))
     pg.click('[data-day="1"]'); pg.fill("#f-due_time", "11:30")
     pg.fill("#f-items", "Пионы, 9 шт.")
-    pg.fill("#f-price", "30000"); pg.fill("#f-paid", "10000"); pg.select_option("#f-pay_method", "Kaspi")
+    pg.fill("#f-price", "30000"); pg.fill("#f-paid", "10000"); pg.click('[data-pm="Kaspi"]')
     summ = norm(pg.inner_text("#paysum"))
     check("сводка оплаты: предоплата и остаток считаются сразу", "Предоплата" in summ and "20 000" in summ, summ)
     pg.fill("#f-paid", "40000")

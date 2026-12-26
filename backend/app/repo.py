@@ -134,7 +134,7 @@ async def update_order_fields(s, oid, f, client_id):
 async def set_order(s, oid, **cols):
     sets, p = ["updated_at = now()"], {"i": oid}
     for k, v in cols.items():
-        t = "int" if k in ("sent_rev", "ack_rev", "price", "bonus_used", "bonus_accrued") else "boolean" if k == "stock_done" else "text"
+        t = "int" if k in ("sent_rev", "ack_rev", "price", "paid", "bonus_used", "bonus_accrued") else "boolean" if k == "stock_done" else "text"
         sets.append(f"{k} = CAST(:{k} AS text)::{t}")
         p[k] = v
     await s.run(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid)", p)

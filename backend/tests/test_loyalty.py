@@ -27,7 +27,7 @@ def _done(server, d, o):
     if o["status"] == "new":
         rev = _to_assembly(d, fl, o["id"])
         fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
-    return d.post(f"/api/orders/{o['id']}/status", {"status": "done"}, expect=200).json()["order"]
+    return d.post(f"/api/orders/{o['id']}/status", {"status": "done", "debt_ok": True, "reason": "доплатит позже"}, expect=200).json()["order"]
 
 
 def _bal(d, o):

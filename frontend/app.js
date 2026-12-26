@@ -394,7 +394,7 @@ function orderFormHtml(v = {}, { edit = false } = {}) {
           <button type="button" class="btn sm" id="mat-add">+ Материал</button></div></div>
       ${fh('services')}${fh('items')}${fh('pack')}${fh('card')}</div></fieldset>
     <fieldset class="sect s-pay"><legend><span class="sn" aria-hidden="true">5</span>Оплата</legend><div id="loyal" class="loyal hide" aria-live="polite"></div>
-      <div class="grid2"><div class="fld-price" style="grid-column:1/-1">${fh('price')}<div id="price-hint" class="price-hint" aria-live="polite"></div></div><div id="bonus-box" class="${+v.bonus_used ? '' : 'hide'}">${fh('bonus_used')}</div>${fh('paid')}${fh('pay_method')}
+      <div class="grid2"><div class="fld-price" style="grid-column:1/-1">${fh('price')}<div id="price-hint" class="price-hint" aria-live="polite"></div></div><div id="bonus-box" class="${+v.bonus_used ? '' : 'hide'}">${fh('bonus_used')}</div>${fh('paid')}<div class="fld" data-fld="pay_method"><span class="lbl">Как оплатили <span class="tag" data-tag="pay_method"></span></span><input type="hidden" data-f="pay_method" id="f-pay_method" value="${esc(v.pay_method || '')}">${pmChips(v.pay_method || '')}</div>
       <div class="fld"><span class="lbl">Быстро отметить</span><div class="chips" id="pay-quick"><button type="button" class="chip" data-pq="0">Не оплачено</button><button type="button" class="chip" data-pq="full">Оплачено полностью</button></div></div></div>
       <div class="paysum" id="paysum" aria-live="polite"></div></fieldset></div>
     <datalist id="packs">${PACKS.map(p => `<option value="${p}">`).join('')}</datalist></div>`;
@@ -631,6 +631,9 @@ function bindOrderForm(root, saved) {
   form.addEventListener('click', e => {
     const b = e.target.closest('[data-seg] button');
     if (b) { const name = b.closest('[data-seg]').dataset.seg; setSeg(name, b.dataset.val); if (name === 'rcp' && b.dataset.val === 'other') $('#f-recipient_name', form).focus(); fire($('[data-f=delivery]', form)); }
+    const pm = e.target.closest('[data-pm]');
+    if (pm) { const h = $('#f-pay_method', form), on = h.value !== pm.dataset.pm; h.value = on ? pm.dataset.pm : '';
+      $$('[data-pm]', form).forEach(x => { const sel = on && x === pm; x.classList.toggle('on', sel); x.setAttribute('aria-pressed', sel); }); fire(h); }
     const q = e.target.closest('[data-pq]');
     if (q) { const paid = $('#f-paid', form); paid.value = q.dataset.pq === 'full' ? $('#f-price', form).value : ''; fire(paid); }
   });
@@ -638,8 +641,11 @@ function bindOrderForm(root, saved) {
     const price = +$('#f-price', form).value || 0, paid = +$('#f-paid', form).value || 0, box = $('#paysum', form);
     if (!price && !paid) { box.innerHTML = '<span class="muted">Укажите сумму заказа и сколько клиент уже внёс</span>'; return; }
     if (paid > price) { box.innerHTML = '<span class="neg"><b>Внесено больше суммы заказа.</b> Проверьте цифры.</span>'; return; }
-    const st = payStatus(price, paid), bonus = +$('#f-bonus_used', form)?.value || 0;
-    box.innerHTML = `${payBadge({ pay: st, price, paid })}<span>${bonus ? `Цена ${money(price + bonus)} − бонусы ${money(bonus)} = к оплате <b>${money(price)}</b>. ` : ''}${st === 'Оплачено' ? 'Долга нет' : `Осталось получить: <b>${money(price - paid)}</b>`}</span>`;
+    const st = payStatus(price, paid), bonus = +$('#f-bonus_used', form)?.value || 0, pmv = $('#f-pay_method', form)?.value;
+    $$('[data-pm]', form).forEach(x => { const on = x.dataset.pm === pmv; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    const note = paid > 0 ? (pmv ? `<div class="small" style="margin-top:4px">При сохранении заказа запишется: получено <b>${money(paid)}</b> · ${esc(pmv)}. Отдельно нажимать ничего не нужно — деньги попадут в «Кассу».</div>`
+      : '<div class="small neg" style="margin-top:4px">Выберите, как оплатили: Kaspi, наличные, карта или перевод.</div>') : '';
+    box.innerHTML = `${payBadge({ pay: st, price, paid })}<span>${bonus ? `Цена ${money(price + bonus)} − бонусы ${money(bonus)} = к оплате <b>${money(price)}</b>. ` : ''}${st === 'Оплачено' ? 'Долга нет' : `Осталось получить: <b>${money(price - paid)}</b>`}${note}</span>`;
   };
   form.addEventListener('input', sum); sum();
   return { pressed, setSeg };
@@ -780,6 +786,7 @@ pages.board = async (_, my) => {
     if (how.err) { toast(how.err, 'bad'); return; }
     const body = { ...(how.body || {}) };
     if (needsCard(o, to)) { if (!(await confirmCard(o))) return; body.card_ok = true; }
+    if (how.close) { await closeOrder(o, body); await load().catch(() => {}); return; }
     if (how.confirm && !(await confirmMove(o))) return;
     try { await api('POST', `/orders/${o.id}${how.path}`, body); toast(how.ok, 'good'); }
     catch (e) { toast(errMsg(e), 'bad'); }
@@ -800,13 +807,13 @@ pages.board = async (_, my) => {
 function moveAction(o, to) {
   if (o.status === 'new' && to === 'assembling') return { path: '/send', ok: `№${o.number} отправлен флористу` };
   if (to === 'delivery' && o.status === 'ready') return { path: '/status', body: { status: 'delivery' }, ok: `№${o.number} передан в доставку` };
-  if (to === 'done' && ['ready', 'delivery'].includes(o.status)) return { path: '/status', body: { status: 'done' }, ok: `№${o.number} выполнен`, confirm: true };
-  if (to === 'ready') return { err: '«Собран» отмечает флорист кнопкой «Букет собран» после проверки' };
+  if (to === 'done' && ['ready', 'delivery'].includes(o.status)) return { close: true };
+  if (to === 'ready' && ['new', 'assembling'].includes(o.status)) return { path: '/status', body: { status: 'ready' }, ok: `№${o.number}: букет собран` };
   if (to === 'done' || to === 'delivery') return { err: 'Сначала флорист должен собрать букет' };
   if (to === 'assembling' && o.status !== 'new') return { err: 'Заказ уже у флориста. Изменения отправляются со страницы заказа' };
   return { err: 'Назад по этапам заказ не переносится. Чтобы отменить, откройте заказ' };
 }
-const canMove = (o, to) => !!moveAction(o, to).path;
+const canMove = (o, to) => { const m = moveAction(o, to); return !!(m.path || m.close); };
 /* Открытку подписывает и вкладывает менеджер: спрашиваем, когда собранный букет уходит из студии */
 const needsCard = (o, to) => o.status === 'ready' && ['delivery', 'done'].includes(to) && !!(o.card || '').trim();
 function confirmCard(o) {
@@ -817,6 +824,57 @@ function confirmCard(o) {
   });
 }
 /* «Выполнен» — последний шаг, его не отменить: спрашиваем, особенно если не всё оплачено */
+/* Способ оплаты — кнопками в ряд: одно нажатие вместо списка */
+const pmChips = (sel, attr = 'data-pm') => `<div class="chips pm-chips" role="group" aria-label="Как оплатили">${(S.cfg?.pay_methods || ['Kaspi', 'Наличные', 'Карта', 'Перевод']).map(m =>
+  `<button type="button" class="chip ${sel === m ? 'on' : ''}" ${attr}="${esc(m)}" aria-pressed="${sel === m}">${esc(m)}</button>`).join('')}</div>`;
+function bindPmChips(root, attr, onPick) {
+  root.addEventListener('click', e => { const b = e.target.closest(`[${attr}]`); if (!b) return;
+    $$(`[${attr}]`, root).forEach(x => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); onPick(b.getAttribute(attr)); });
+}
+/* Закрыть заказ: если оплачен не полностью — принять доплату или явно закрыть с долгом (причина обязательна) */
+function closeOrder(o, base = {}) {
+  const left = Math.max(0, (o.price || 0) - (o.paid || 0));
+  return new Promise(res => {
+    let fin = false, method = o.pay_method || 'Kaspi', debt = false;
+    const end = v => { if (!fin) { fin = true; res(v); } };
+    const send = async (body, close) => {
+      try { const r = await api('POST', `/orders/${o.id}/status`, { ...base, status: 'done', ...body }); close(); toast(`№${o.number} выполнен`, 'good'); end(r); }
+      catch (e) { $('#merr').textContent = e.fields?.reason || e.fields?.pay || errMsg(e); }
+      return false;
+    };
+    if (!left) {
+      modal({ title: `Заказ №${o.number} выполнен?`, body: `<p>${esc(o.name)} · ${esc(itemsText(o))}</p><p class="pos" style="margin-top:8px"><b>Оплачен полностью</b></p><div class="errtxt" id="merr" role="alert"></div>`,
+        actions: [{ label: 'Нет', onClick: async () => end(null) }, { label: 'Да, выполнен', cls: 'pri', stay: true, onClick: close => send({}, close) }], onClose: () => end(null) });
+      return;
+    }
+    const label = () => { const a = +$('#cl-amt')?.value || 0; return a >= left ? `Принять ${money(a)} и закрыть` : a > 0 ? `Принять ${money(a)}, остаток в долг` : 'Закрыть с долгом'; };
+    modal({ title: `Заказ №${o.number}: оплачен не полностью`,
+      body: `<dl class="kv"><dt>Сумма заказа</dt><dd>${money(o.price)}</dd><dt>Получено</dt><dd>${money(o.paid)}</dd><dt>Осталось</dt><dd><b class="neg">${money(left)}</b></dd></dl>
+        <div class="fld" style="margin-top:12px"><label for="cl-amt">Клиент доплатил сейчас, ₸</label><input id="cl-amt" type="number" min="0" max="${left}" step="500" inputmode="numeric" value="${left}"></div>
+        <div class="fld"><span class="lbl">Как оплатил</span>${pmChips(method, 'data-cpm')}</div>
+        <div class="fld hide" id="cl-why"><label for="cl-reason">Почему закрываем с долгом</label><input id="cl-reason" type="text" maxlength="200" placeholder="Например: доплатит в пятницу"></div>
+        <div class="errtxt" id="merr" role="alert"></div>`,
+      onOpen: root => {
+        bindPmChips(root, 'data-cpm', m => { method = m; });
+        const sync = () => { const a = +$('#cl-amt').value || 0; debt = a < left; $('#cl-why').classList.toggle('hide', !debt); const b = $('#m-actions .pri'); if (b) b.textContent = label(); };
+        $('#cl-amt').addEventListener('input', () => { $('#merr').textContent = ''; sync(); }); setTimeout(sync);
+      },
+      onClose: () => end(null),
+      actions: [{ label: 'Отмена', onClick: async () => end(null) }, { label: label(), cls: 'pri', stay: true, onClick: close => {
+        const a = +$('#cl-amt').value || 0, why = $('#cl-reason').value.trim();
+        if (a < 0 || a > left || !Number.isInteger(a)) { $('#merr').textContent = `Доплата — от 0 до ${money(left)}`; return false; }
+        if (a < left && !why) { $('#cl-why').classList.remove('hide'); $('#cl-reason').focus(); $('#merr').textContent = 'Напишите, почему заказ закрывается с долгом'; return false; }
+        return send({ ...(a ? { pay: { amount: a, method } } : {}), ...(a < left ? { debt_ok: true, reason: why } : {}) }, close);
+      } }] });
+  });
+}
+function askReady(o) {
+  return new Promise(res => {
+    let fin = false; const end = v => { if (!fin) { fin = true; res(v); } };
+    modal({ title: `Букет №${o.number} собран?`, body: `<p>${esc(itemsText(o))}</p><p class="muted small" style="margin-top:8px">${o.sent_rev ? 'Отметите вместо флориста — в истории будет видно, кто отметил.' : 'Заказ не передавали флористу: отметите, что собрали сами.'}${(o.lines || []).length ? ' Цветы и материалы спишутся со склада.' : ''}</p>`,
+      actions: [{ label: 'Нет', onClick: async () => end(false) }, { label: 'Да, собран', cls: 'pri', onClick: async () => end(true) }], onClose: () => end(false) });
+  });
+}
 function confirmMove(o) {
   const left = Math.max(0, (o.price || 0) - (o.paid || 0));
   return new Promise(res => {
@@ -1070,6 +1128,7 @@ pages.order = async (id, my) => {
       <button class="btn pri" data-act="answer">Ответить флористу</button></div>`;
     const acts = [];
     if (o.status === 'new') acts.push(['send', 'Отправить флористу', 'pri']);
+    if (['new', 'assembling'].includes(o.status)) acts.push(['ready', 'Букет собран', '']);
     if (o.unsent) acts.push(['send', 'Отправить изменения флористу', 'pri']);
     if (o.status === 'ready') acts.push(['delivery', 'Передать в доставку', 'pri'], ['done', 'Выдан клиенту', '']);
     if (o.status === 'delivery') acts.push(['done', 'Доставлен', 'pri']);
@@ -1098,11 +1157,17 @@ pages.order = async (id, my) => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       const a = b.dataset.act;
       if (a === 'send') call('/send', {}, 'Флорист получил заказ', b);
-      else if (a === 'delivery' || a === 'done' || a === 'restore') {
+      else if (a === 'ready') (async () => { if (await askReady(d.order)) call('/status', { status: 'ready' }, 'Букет отмечен собранным', b); })();
+      else if (a === 'done') (async () => {
+        const body = {};
+        if (needsCard(d.order, 'done')) { if (!(await confirmCard(d.order))) return; body.card_ok = true; }
+        if (await closeOrder(d.order, body)) await load();
+      })();
+      else if (a === 'delivery' || a === 'restore') {
         const to = a === 'restore' ? 'new' : a, body = { status: to };
         (async () => {
           if (needsCard(d.order, to)) { if (!(await confirmCard(d.order))) return; body.card_ok = true; }
-          call('/status', body, { delivery: 'Заказ передан в доставку', done: 'Заказ выполнен', restore: 'Заказ возвращён в работу' }[a], b);
+          call('/status', body, { delivery: 'Заказ передан в доставку', restore: 'Заказ возвращён в работу' }[a], b);
         })();
       }
       else if (a === 'edit') startEdit();
@@ -1123,8 +1188,9 @@ pages.order = async (id, my) => {
   /* Оплата: «получили сейчас» прибавляется к уже внесённому — так проще, чем пересчитывать итог в уме */
   const payModal = () => {
     const o = d.order, left = Math.max(0, o.price - o.paid);
-    formModal({ title: `Оплата заказа №${o.number}`, submit: 'Сохранить', okMsg: 'Оплата отмечена',
-      body: `<p style="margin-bottom:12px">Сумма заказа <b>${money(o.price)}</b>, уже внесено <b>${money(o.paid)}</b>.</p><div class="grid2">${fld('amount', 'Получили сейчас, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" step="500" inputmode="numeric" value="${left || ''}">`)}${fld('pay_method', 'Как оплатили', `<select id="x-pay_method" data-k="pay_method">${optList(S.cfg.pay_methods, o.pay_method || 'Kaspi')}</select>`)}</div>`,
+    setTimeout(() => { const r = $('#m-body'); if (r) bindPmChips(r, 'data-xpm', m => { $('#x-pay_method').value = m; }); });
+    formModal({ title: `Оплата заказа №${o.number}`, submit: 'Принять оплату', okMsg: 'Оплата принята',
+      body: `<dl class="kv" style="margin-bottom:12px"><dt>Сумма заказа</dt><dd>${money(o.price)}</dd><dt>Уже получено</dt><dd>${money(o.paid)}</dd><dt>Осталось</dt><dd><b>${money(left)}</b></dd></dl>${fld('amount', 'Получили сейчас, ₸', `<input id="x-amount" data-k="amount" type="number" min="1" step="500" inputmode="numeric" value="${left || ''}">`)}<div class="fld"><span class="lbl">Как оплатили</span><input type="hidden" data-k="pay_method" id="x-pay_method" value="${esc(o.pay_method || 'Kaspi')}">${pmChips(o.pay_method || 'Kaspi', 'data-xpm')}</div>`,
       onOk: async v => {
         const amt = parseInt(v.amount, 10);
         if (!(amt > 0)) throw new ApiErr(422, { message: 'Введите сумму больше нуля', fields: { amount: 'Введите сумму больше нуля' } });
