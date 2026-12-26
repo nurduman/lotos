@@ -685,8 +685,39 @@ async def _restock(c: Ctx, o: dict, cancel=False) -> str:
     return text
 
 
-_TRANS = {"new": {"cancelled"}, "assembling": {"cancelled"}, "ready": {"delivery", "done", "cancelled"},
+# Менеджер и директор могут сами отметить букет собранным: директор часто собирает сам или флорист забыл нажать.
+# «Выполнен» при недоплате — только с принятой доплатой (pay) или явно «закрыть с долгом» (debt_ok + причина).
+_TRANS = {"new": {"ready", "cancelled"}, "assembling": {"ready", "cancelled"}, "ready": {"delivery", "done", "cancelled"},
           "delivery": {"done", "cancelled"}, "cancelled": {"new"}}
+
+
+def _tenge(n: int) -> str:
+    return f"{n:,}".replace(",", "\u00a0") + " ₸"
+
+
+async def _settle_on_done(c: Ctx, o: dict) -> str:
+    """Перед закрытием заказа: принять доплату или подтвердить долг. Возвращает приписку к записи в истории."""
+    left = o["price"] - o["paid"]
+    if left <= 0:
+        return ""
+    pay = c.body.get("pay")
+    if pay is not None:
+        amt, method = pay.get("amount") if isinstance(pay, dict) else None, pay.get("method") if isinstance(pay, dict) else None
+        if isinstance(amt, bool) or not isinstance(amt, int) or not 0 < amt <= left:
+            raise ApiError(422, "validation", f"Доплата — от 1 до {_tenge(left)}", {"pay": f"Осталось {_tenge(left)}"})
+        if method not in rules.PAY_METHODS:
+            raise ApiError(422, "validation", "Выберите способ оплаты", {"pay": "Kaspi, наличные, карта или перевод"})
+        paid = o["paid"] + amt
+        await repo.set_order(c.s, o["id"], paid=paid, pay_method=method, pay=rules.pay_status(o["price"], paid))
+        await repo.add_event(c.s, c.tid, o["id"], c.user, "payment", f"Принята доплата {_tenge(amt)} ({method})")
+        left -= amt
+        if left <= 0:
+            return ""
+    if c.body.get("debt_ok") is not True:
+        raise ApiError(409, "unpaid", f"Заказ оплачен не полностью: осталось {_tenge(left)}", extra={"left": left, "paid": o["paid"], "price": o["price"]})
+    if not str(c.body.get("reason") or "").strip():
+        raise ApiError(422, "validation", "Напишите, почему заказ закрывается с долгом", {"reason": "Например: «доплатит в пятницу»"})
+    return f". Закрыт с долгом {_tenge(left)}"
 
 
 @route("POST", "/api/orders/{id}/status", roles=MANAGER)
@@ -702,6 +733,13 @@ async def order_status(c: Ctx):
         if c.body.get("card_ok") is not True:
             raise ApiError(409, "card_check", "Подтвердите, что открытка подписана и вложена в букет")
         note += ". Открытка вложена"
+    if new == "done":
+        note += await _settle_on_done(c, o)
+    if new == "ready":
+        note += ". Отметил(а) вместо флориста" if o["sent_rev"] > 0 else ". Собран без передачи флористу"
+        if o["lines"] and not o["stock_done"]:
+            note += await _write_off_lines(c, o)
+            extra["stock_done"] = True
     if new == "cancelled":
         if o["bonus_used"]:
             # бонусы — клиенту обратно; сумма заказа снова полная, иначе при возобновлении он заплатит меньше

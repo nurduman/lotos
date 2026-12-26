@@ -52,7 +52,7 @@ def server(fresh_db):
                RATE_LIMIT_SCALE="1000",  # лимиты запросов проверяет tests/test_rate_limits.py на своём сервере
                PHOTO_DIR=os.path.join(tempfile.gettempdir(), "lotos-test-photos"))
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "server.py"), str(port)], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            stdout=open(os.path.join(tempfile.gettempdir(), "lotos-test-server.log"), "w"), stderr=subprocess.STDOUT)  # журнал — в файл: канал без чтения переполняется
     base = f"http://127.0.0.1:{port}"
     for _ in range(120):
         try:

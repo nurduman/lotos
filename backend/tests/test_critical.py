@@ -116,7 +116,7 @@ def test_finance_counts_money_from_orders_exactly(server):
         _, fl = _staff(server, d, "florist")
         rev = _to_assembly(d, fl, o["id"])
         fl.post(f"/api/orders/{o['id']}/complete", {"rev": rev, "checklist": fl.checks(o['id'])}, expect=200)
-        d.post(f"/api/orders/{o['id']}/status", {"status": "done"}, expect=200)
+        d.post(f"/api/orders/{o['id']}/status", {"status": "done", "debt_ok": True, "reason": "доплатит позже"}, expect=200)
     for o in (a, b):
         finish(o)
     d.post(f"/api/orders/{e['id']}/status", {"status": "cancelled", "reason": "клиент отказался"}, expect=200)

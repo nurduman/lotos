@@ -82,21 +82,22 @@ with sync_playwright() as p:
     # 1) «Принят» → «Сборка» = отправить флористу
     up = mouse_drag(mg, 1003, "assembling")
     hl = mg.evaluate("[...document.querySelectorAll('.col[data-s]')].map(c => c.dataset.s + ':' + (c.classList.contains('drop-ok') ? 'ok' : c.classList.contains('drop-no') ? 'no' : 'home')).join(' ')")
-    check("во время перетаскивания подсвечены разрешённые колонки", hl == "new:home assembling:ok ready:no delivery:no done:no", hl)
+    check("во время перетаскивания подсвечены разрешённые колонки", hl == "new:home assembling:ok ready:ok delivery:no done:no", hl)
     mg.screenshot(path=f"{OUT}/drag_desktop.png")
     up()
     check("мышь: «Принят» → «Сборка» отправляет флористу", wait_text(mg, ".toast", "№1003 отправлен флористу") and wait_col(mg, 1003, "assembling"))
     # 2) запрещённый переход объясняется, карточка остаётся
     mouse_drag(mg, 1005, "ready")()
-    check("«Сборка» → «Собран» нельзя: объяснение", wait_text(mg, ".toast", "отмечает флорист") and col_of(mg, 1005) == "assembling")
+    check("«Сборка» → «Собран»: менеджер отмечает сам", wait_text(mg, ".toast", "букет собран") and wait_col(mg, 1005, "ready"))
     # 3) «Выполнен» — с подтверждением; Esc — отмена
     mouse_drag(mg, 1007, "done")()
     mg.wait_for_selector(".modal")
-    check("«Выполнен» спрашивает подтверждение", "выполнен?" in mg.inner_text(".modal h2"))
+    h2 = mg.inner_text(".modal h2")
+    check("«Выполнен» спрашивает подтверждение или доплату", "выполнен?" in h2 or "оплачен не полностью" in h2, h2)
     mg.keyboard.press("Escape"); mg.wait_for_timeout(600)
     check("Esc — заказ остался в «Доставке»", col_of(mg, 1007) == "delivery")
     mouse_drag(mg, 1006, "done")(); mg.wait_for_selector(".modal")
-    mg.locator(".modal button", has_text="Да, выполнен").click()
+    mg.locator("#m-actions .pri").click()
     check("подтвердили — заказ выполнен", wait_col(mg, 1006, "done"))
     # 4) обычный клик по карточке по-прежнему открывает заказ
     card(mg, 1004).click(); mg.wait_for_selector("#ofocus")

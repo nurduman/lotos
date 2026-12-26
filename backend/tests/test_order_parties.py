@@ -102,7 +102,7 @@ def test_done_order_accepts_payment_only(server, mgr, flor):
     o = new_order(server, mgr, days=0, price=30000, paid=10000, pay_method="Наличные", send=True)
     flor.post(f"/api/orders/{o['id']}/ack", {"rev": o["sent_rev"]}, expect=200)
     flor.post(f"/api/orders/{o['id']}/complete", {"rev": o["sent_rev"], "checklist": flor.checks(o['id'])}, expect=200)
-    mgr.post(f"/api/orders/{o['id']}/status", {"status": "done"}, expect=200)
+    mgr.post(f"/api/orders/{o['id']}/status", {"status": "done", "debt_ok": True, "reason": "доплатит позже"}, expect=200)
     d = Client(server)
     d.token = d.post("/api/auth/demo", {"role": "director"}, expect=200).json()["token"]
     row = next(x for x in d.get("/api/fin/overview").json()["unpaid"] if x["id"] == o["id"])

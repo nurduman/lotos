@@ -96,14 +96,28 @@ class PsqlDatabase(Database):
             proc = await asyncio.to_thread(PsqlProc, *self.args)
             self.all.append(proc)
             return proc
-        return await self.free.get()
+        proc = await self.free.get()
+        if proc.p.poll() is not None:  # psql закрыли (сервер завершает долго простаивающие соединения) — берём новый
+            proc.close()
+            self.all.remove(proc)
+            proc = await asyncio.to_thread(PsqlProc, *self.args)
+            self.all.append(proc)
+        return proc
 
     @contextlib.asynccontextmanager
     async def session(self, tenant_id):
         proc = await self._acquire()
-        s = _PsqlSession(proc)
         try:
             await asyncio.to_thread(proc.run, "BEGIN")
+        except (DbUnavailable, BrokenPipeError):
+            # соединение оборвали (tests/test_rls.py пересоздаёт базу) — открываем новое и повторяем
+            proc.close()
+            self.all.remove(proc)
+            proc = await asyncio.to_thread(PsqlProc, *self.args)
+            self.all.append(proc)
+            await asyncio.to_thread(proc.run, "BEGIN")
+        s = _PsqlSession(proc)
+        try:
             await asyncio.to_thread(proc.run, "SET LOCAL statement_timeout = '5s'")
             if tenant_id:
                 await asyncio.to_thread(proc.run, f"SELECT set_config('app.tenant_id', {literal(tenant_id)}, true)")
