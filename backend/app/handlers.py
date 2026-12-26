@@ -92,9 +92,11 @@ def order_view(o: dict, role: str) -> dict:
                   "bonus_used", "bonus_accrued", "pack_price"):
             o.pop(k, None)
         o["lines"] = [{k: x.get(k) for k in ("name", "unit", "qty")} for x in o.get("lines") or []]
+        o["svc"] = [{k: x.get(k) for k in ("name", "qty")} for x in o.get("svc") or []]
     else:
         o["lines_total"] = rules.lines_total(o.get("lines"))
-        o["calc_price"] = rules.calc_price(o.get("lines"), o.get("pack_price"))
+        o["svc_total"] = rules.svc_total(o.get("svc"))
+        o["calc_price"] = rules.calc_price(o.get("lines"), o.get("pack_price"), o.get("svc"))
         # цена продажи (до оплаты бонусами) против расчётной (цветы + упаковка): наценка или скидка
         o["price_vs_lines"] = rules.price_vs_lines((o.get("price") or 0) + (o.get("bonus_used") or 0), o["calc_price"])
     return o
@@ -354,6 +356,27 @@ async def _resolve_lines(c: Ctx, clean: dict, errors: dict, branch=None) -> None
     clean["lines"] = out
 
 
+async def _resolve_svc(c: Ctx, clean: dict, errors: dict, old=None) -> None:
+    """Подставляет в услуги заказа название и цену из справочника студии. Цена фиксируется при сохранении: услуга,
+    уже бывшая в заказе, сохраняет прежнюю цену, даже если справочник изменили или услугу выключили."""
+    if "svc" not in clean or "svc" in errors:
+        return
+    kept = {x["service_id"]: x for x in (old or [])}
+    found = {r["id"]: r for r in await repo.services_by_ids(c.s, [x["service_id"] for x in clean["svc"] if x["service_id"] not in kept])}
+    out = []
+    for x in clean["svc"]:
+        if x["service_id"] in kept:
+            k = kept[x["service_id"]]
+            out.append({"service_id": k["service_id"], "name": k["name"], "qty": x["qty"], "price": k["price"]})
+            continue
+        sv = found.get(x["service_id"])
+        if not sv or not sv["active"]:
+            errors["svc"] = "Такой услуги нет в справочнике — выберите из списка"
+            return
+        out.append({"service_id": sv["id"], "name": sv["name"], "qty": x["qty"], "price": sv["price"]})
+    clean["svc"] = out
+
+
 async def _send(c: Ctx, o: dict, text: str):
     """Фиксирует, что флорист должен увидеть актуальную версию заказа o."""
     new_status = "assembling" if o["status"] in ("new", "ready") else o["status"]
@@ -367,6 +390,7 @@ async def orders_create(c: Ctx):
     from .handlers_branches import check_branch, main_branch
     clean["branch_id"] = await check_branch(c, c.body.get("branch_id"))
     await _resolve_lines(c, clean, errors, clean["branch_id"] or await main_branch(c))
+    await _resolve_svc(c, clean, errors)
     errors.update(rules.settle_payment(clean) if not errors.keys() & {"price", "paid"} else {})
     bonus = _bonus_field(c, errors)
     if errors:
@@ -393,7 +417,7 @@ async def orders_create(c: Ctx):
     oid = await repo.insert_order(c.s, c.tid, c.user, clean, client_id, fid)
     if bonus:
         await repo.add_bonus(c.s, c.tid, c.user, client_id, -bonus, "redeem", "Оплата заказа бонусами", oid)
-    note = rules.price_note(clean.get("price", 0) + bonus, rules.calc_price(clean.get("lines"), clean.get("pack_price"))) if "price" in clean else ""
+    note = rules.price_note(clean.get("price", 0) + bonus, rules.calc_price(clean.get("lines"), clean.get("pack_price"), clean.get("svc"))) if "price" in clean else ""
     await repo.add_event(c.s, c.tid, oid, c.user, "created", f"Заказ создан ({clean.get('channel', 'Телефон')})" + (f". {note}" if note else ""), rev=1)
     o = await repo.get_order(c.s, oid)
     if c.body.get("send"):
@@ -488,6 +512,7 @@ async def order_patch(c: Ctx):
     clean, errors = rules.validate_order({"delivery": o["delivery"], **c.body}, c.today, require_all=False, allow_past=True,
                                          channels=await studio_channels(c) + [o["channel"]])
     await _resolve_lines(c, clean, errors, o.get("branch_id"))
+    await _resolve_svc(c, clean, errors, o.get("svc"))
     if "items" not in errors and not clean.get("items", o["items"]) and not clean.get("lines", o["lines"]):
         errors["items"] = "Укажите состав букета"
     if clean.get("delivery") == "delivery" and not clean.get("addr", o["addr"]) and "addr" not in errors:

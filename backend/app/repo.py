@@ -4,7 +4,7 @@ from .domain.rules import FLORIST_FIELDS, OPEN_STATUSES
 _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # константа из кода, не ввод пользователя
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
-  to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.pack_price, o.services, o.card, o.comment, o.channel, o.pay, o.price,
+  to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.pack_price, o.svc, o.services, o.card, o.comment, o.channel, o.pay, o.price,
   o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id, o.bonus_used, o.bonus_accrued,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at, o.branch_id,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
@@ -102,16 +102,16 @@ async def insert_order(s, tid, user, f, client_id, form_id=None):
     n = await next_number(s, tid)
     row = await s.one(
         "INSERT INTO orders (tenant_id, number, client_id, name, phone, addr, due_date, due_time, items, pack, services, card, comment, channel, pay, price, created_by, form_id, "
-        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts, recipient_id, bonus_used, branch_id, pack_price) "
+        "recipient_name, recipient_phone, delivery, paid, pay_method, lines, ext_source, ext_id, addr_parts, recipient_id, bonus_used, branch_id, pack_price, svc) "
         "VALUES (CAST(:t AS uuid), CAST(:n AS text)::int, CAST(:c AS uuid), :name, :phone, :addr, CAST(:d AS text)::date, CAST(:tm AS text)::time, :items, :pack, :services, :card, :comment, :channel, :pay, CAST(:price AS text)::int, CAST(:by AS uuid), CAST(:fid AS text), "
-        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb, CAST(:rid AS text)::uuid, CAST(:bu AS text)::int, CAST(:br AS text)::uuid, CAST(:pp AS text)::int) "
+        ":rname, :rphone, :delivery, CAST(:paid AS text)::int, :pmethod, CAST(:lines AS text)::jsonb, CAST(:xs AS text), CAST(:xi AS text), CAST(:ap AS text)::jsonb, CAST(:rid AS text)::uuid, CAST(:bu AS text)::int, CAST(:br AS text)::uuid, CAST(:pp AS text)::int, CAST(:svc AS text)::jsonb) "
         "RETURNING id",
         {"t": tid, "n": n, "c": client_id, "name": f["name"], "phone": f["phone"], "addr": f["addr"], "d": f["due_date"], "tm": f["due_time"],
          "items": f["items"], "pack": f.get("pack", ""), "pp": f.get("pack_price", 0), "services": f.get("services", ""), "card": f.get("card", ""), "comment": f.get("comment", ""),
          "channel": f.get("channel", "Телефон"), "pay": f.get("pay", "Не оплачено"), "price": f.get("price", 0), "by": user["id"], "fid": form_id,
          "rname": f.get("recipient_name", ""), "rphone": f.get("recipient_phone", ""), "delivery": f.get("delivery", "delivery"),
          "paid": f.get("paid", 0), "pmethod": f.get("pay_method", ""), "lines": f.get("lines", []), "xs": f.get("ext_source"), "xi": f.get("ext_id"),
-         "ap": f.get("addr_parts", {}), "rid": f.get("recipient_id"), "bu": f.get("bonus_used", 0), "br": f.get("branch_id")})
+         "ap": f.get("addr_parts", {}), "rid": f.get("recipient_id"), "bu": f.get("bonus_used", 0), "br": f.get("branch_id"), "svc": f.get("svc", [])})
     return row["id"]
 
 
@@ -119,7 +119,7 @@ async def update_order_fields(s, oid, f, client_id):
     sets, p = ["rev = rev + 1", "updated_at = now()"], {"i": oid}
     cols = {"name": "text", "phone": "text", "addr": "text", "due_date": "date", "due_time": "time", "items": "text", "pack": "text", "pack_price": "int", "services": "text",
             "card": "text", "comment": "text", "channel": "text", "pay": "text", "price": "int",
-            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "addr_parts": "jsonb", "recipient_id": "uuid", "bonus_used": "int"}
+            "recipient_name": "text", "recipient_phone": "text", "delivery": "text", "paid": "int", "pay_method": "text", "lines": "jsonb", "svc": "jsonb", "addr_parts": "jsonb", "recipient_id": "uuid", "bonus_used": "int"}
     for k, typ in cols.items():
         if k in f:
             sets.append(f"{k} = CAST(:{k} AS text)::{typ}" if typ != "text" else f"{k} = CAST(:{k} AS text)")
@@ -280,6 +280,30 @@ STOCK_COLS = "id, name, unit, kind, qty, min_qty, price, (qty <= min_qty) AS low
 # Резерв: сколько каждой позиции обещано в открытые заказы (Новый, Сборка), цветы которых ещё не списаны со склада
 RESERVE_SQL = ("SELECT (l->>'item_id')::uuid AS item_id, sum((l->>'qty')::numeric)::int AS qty FROM orders o, jsonb_array_elements(o.lines) l "
                "WHERE o.status IN ('new', 'assembling') AND NOT o.stock_done AND l->>'item_id' IS NOT NULL GROUP BY 1")
+
+
+SVC_COLS = "id, name, price, active"
+
+
+async def list_services(s, active_only=False):
+    return await s.fetch(f"SELECT {SVC_COLS} FROM services" + (" WHERE active" if active_only else "") + " ORDER BY NOT active, lower(name)")
+
+
+async def services_by_ids(s, ids):
+    if not ids:
+        return []
+    return await s.fetch(f"SELECT {SVC_COLS} FROM services WHERE id = ANY(CAST(:ids AS text)::uuid[])", {"ids": "{" + ",".join(ids) + "}"})
+
+
+async def add_service(s, tid, name, price):
+    return await s.one(f"INSERT INTO services (tenant_id, name, price) VALUES (CAST(:t AS uuid), :n, CAST(:p AS text)::int) RETURNING {SVC_COLS}",
+                       {"t": tid, "n": name, "p": price})
+
+
+async def set_service(s, sid, name=None, price=None, active=None):
+    return await s.one("UPDATE services SET name = coalesce(CAST(:n AS text), name), price = coalesce(CAST(:p AS text)::int, price), "
+                       f"active = coalesce(CAST(:a AS text)::boolean, active) WHERE id = CAST(:i AS uuid) RETURNING {SVC_COLS}",
+                       {"i": sid, "n": name, "p": price, "a": None if active is None else ("true" if active else "false")})
 
 
 async def list_stock(s, branch=None):

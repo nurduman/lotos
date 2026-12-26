@@ -18,7 +18,7 @@ OPEN_STATUSES = ("new", "assembling", "ready", "delivery")
 LABELS = {
     "name": "Заказчик", "phone": "Телефон заказчика", "recipient_name": "Получатель", "recipient_phone": "Телефон получателя",
     "delivery": "Получение", "addr": "Адрес", "due_date": "Дата", "due_time": "Время",
-    "items": "Состав", "pack": "Упаковка", "pack_price": "Упаковка, ₸", "services": "Услуги", "card": "Открытка", "comment": "Комментарий",
+    "items": "Состав", "pack": "Упаковка", "pack_price": "Упаковка, ₸", "svc": "Услуги", "services": "Комментарий к услугам", "card": "Открытка", "comment": "Комментарий",
     "lines": "Цветы и материалы", "channel": "Канал", "price": "Сумма", "paid": "Внесено", "pay": "Оплата", "pay_method": "Способ оплаты",
     "bonus_used": "Оплачено бонусами",
 }
@@ -26,7 +26,7 @@ TRACKED = list(LABELS)
 # какие изменения важны флористу (остальное — внутренние)
 # изменения только этих полей — «оплата», а не правка заказа: флористу не важны и не делают заказ «изменённым»
 PAYMENT_FIELDS = {"paid", "pay", "pay_method", "bonus_used"}
-FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "pack", "card", "comment", "delivery", "recipient_name"}
+FLORIST_FIELDS = {"due_date", "due_time", "items", "lines", "svc", "pack", "card", "comment", "delivery", "recipient_name"}
 
 # Структурированный адрес доставки: из частей сервер собирает строку addr (её видят поиск, дубли, курьер и WhatsApp)
 CITIES = {"Алматы": (76.9286, 43.2567), "Астана": (71.4704, 51.1605)}  # центр города: точка поиска подсказок 2GIS
@@ -92,6 +92,12 @@ def validate_order(data: dict, today: date, require_all: bool = True, allow_past
             errors["lines"] = err
         else:
             clean["lines"] = lines
+    if has("svc"):
+        svc, err = parse_svc(data["svc"])
+        if err:
+            errors["svc"] = err
+        else:
+            clean["svc"] = svc
     has_lines = bool(clean.get("lines"))
     if has("addr_parts") and not pickup:
         parts, err = parse_addr_parts(data["addr_parts"])
@@ -285,6 +291,32 @@ def parse_lines(raw) -> tuple[list[dict], str | None]:
     return [{"item_id": k, "qty": q} for k, q in out.items()], None
 
 
+def parse_svc(raw) -> tuple[list[dict], str | None]:
+    """Услуги из формы: [{service_id, qty}], повторы складываются; не больше 20 строк, количество 1–99."""
+    if not isinstance(raw, list):
+        return [], "Неверный список услуг"
+    if len(raw) > 20:
+        return [], "Не больше 20 услуг"
+    out: dict[str, int] = {}
+    for x in raw:
+        sid = str((x or {}).get("service_id") or "") if isinstance(x, dict) else ""
+        if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", sid):
+            return [], "Выберите услугу из списка"
+        try:
+            q = int(x.get("qty"))
+        except (TypeError, ValueError):
+            return [], "Количество — целое число"
+        out[sid.lower()] = out.get(sid.lower(), 0) + q
+    if any(not 1 <= q <= 99 for q in out.values()):
+        return [], "Количество услуги от 1 до 99"
+    return [{"service_id": k, "qty": q} for k, q in out.items()], None
+
+
+def svc_total(svc) -> int:
+    """Сумма услуг заказа по ценам, зафиксированным при сохранении (тенге, целое)."""
+    return sum(int(x.get("price") or 0) * int(x.get("qty") or 0) for x in (svc or []))
+
+
 def lines_text(lines) -> str:
     """«Розы красные × 5 шт, Лента × 1 рул» — для журнала изменений, поиска и флориста."""
     return ", ".join(f"{x.get('name', '?')} × {x.get('qty')} {x.get('unit', '')}".strip() for x in (lines or []))
@@ -299,9 +331,10 @@ def lines_total(lines) -> int:
 PACK_TIERS = [500, 1000, 1500, 2000, 3000]  # уровни упаковки, ₸ — по отзыву флориста 26.12
 
 
-def calc_price(lines, pack_price) -> int:
-    """Расчётная цена букета: цветы по ценам склада + упаковка. С ней сравнивают цену продажи."""
-    return lines_total(lines) + int(pack_price or 0)
+def calc_price(lines, pack_price, svc=None) -> int:
+    """Расчётная цена букета: цветы по ценам склада + упаковка + услуги. С ней сравнивают цену продажи.
+    Себестоимость услуг не учитывается (решение владельца 26.12, PRD-3): прибыль и налоги этим не меняются."""
+    return lines_total(lines) + int(pack_price or 0) + svc_total(svc)
 
 
 def price_note(sale: int, calc: int) -> str:
@@ -590,5 +623,7 @@ def florist_checks(o: dict) -> list[str]:
     checks = ["Состав и количество совпадают с заказом"]
     if (o.get("pack") or "").strip() or o.get("pack_price") or any(x.get("kind") == "material" for x in o.get("lines") or []):
         checks.append("Упаковка и материалы как в заказе")
+    if o.get("svc"):
+        checks.append("Услуги выполнены: " + lines_text(o["svc"]))
     checks.append("Цветы свежие, без повреждений")
     return checks
