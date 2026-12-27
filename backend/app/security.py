@@ -36,9 +36,11 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def make_token(secret: str, user_id: str, tenant_id: str, ttl_hours: int, demo: bool = False) -> str:
+def make_token(secret: str, user_id: str, tenant_id: str, ttl_hours: int, demo: bool = False, pw_ver: int = 0) -> str:
     now = int(time.time())
     claims = {"sub": user_id, "tid": tenant_id, "iat": now, "exp": now + ttl_hours * 3600}
+    if pw_ver:
+        claims["pv"] = int(pw_ver)  # номер пароля: после смены или сброса прежние входы не принимаются
     if demo:
         claims["demo"] = True  # общий демо-доступ: свои, более строгие лимиты запросов
     return jwt.encode(claims, secret, algorithm="HS256")

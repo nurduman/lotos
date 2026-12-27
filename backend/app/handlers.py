@@ -162,7 +162,8 @@ def _throttle(key: str, limit=10, window=300, msg="Слишком много п�
 def tenant_view(t: dict) -> dict:
     return {"name": t["name"], "is_demo": t["is_demo"], "features": experiments.features(t["id"], t.get("features")),
             "channels": t.get("channels") or rules.CHANNELS, "channel_suggest": rules.CHANNEL_SUGGEST,
-            "city": t.get("city") or "Алматы", "cities": list(rules.CITIES)}
+            "city": t.get("city") or "Алматы", "cities": list(rules.CITIES),
+            "first_steps": not t["is_demo"] and not t.get("first_steps_hidden", True)}
 
 
 def user_view(u: dict) -> dict:
@@ -172,8 +173,9 @@ def user_view(u: dict) -> dict:
 
 
 async def _login_result(c: Ctx, u: dict, t: dict):
-    token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours, demo=bool(t and t.get("is_demo")))
     full = await repo.current_user(c.s, u["id"]) or u  # после set_config студии: видна отметка «ещё и флорист»
+    token = make_token(c.settings.jwt_secret, u["id"], u["tenant_id"], c.settings.token_ttl_hours, demo=bool(t and t.get("is_demo")),
+                       pw_ver=full.get("pw_ver") or 0)
     return {"token": token, "user": user_view({**u, "also_florist": full.get("also_florist", False)}), "tenant": tenant_view(t)}
 
 

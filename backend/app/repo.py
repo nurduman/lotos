@@ -18,11 +18,11 @@ ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date
 
 
 async def current_user(s, user_id):
-    return await s.one("SELECT id, tenant_id, email, name, role, also_florist, active, branch_id FROM users WHERE id = CAST(:i AS uuid)", {"i": user_id})
+    return await s.one("SELECT id, tenant_id, email, name, role, also_florist, active, branch_id, pw_ver FROM users WHERE id = CAST(:i AS uuid)", {"i": user_id})
 
 
 async def tenant_info(s, tid):
-    return await s.one("SELECT id, name, is_demo, features, channels, city FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return await s.one("SELECT id, name, is_demo, features, channels, city, first_steps_hidden FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
 
 
 async def list_orders(s, *, date=None, overdue_before=None, q=None, channel=None, status=None, changed=False, florist=False, branch=None):

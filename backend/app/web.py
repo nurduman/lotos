@@ -26,6 +26,7 @@ from . import handlers_cash  # noqa: F401 — касса: поступления
 from . import handlers_photos  # noqa: F401 — фото готового букета
 from . import handlers_branches  # noqa: F401 — несколько точек студии
 from . import handlers_services  # noqa: F401 — справочник услуг
+from . import handlers_onboarding  # noqa: F401 — первые шаги, приглашения, пароли
 from .handlers import ROUTES, Ctx
 from .ratelimit import Limiter, cost
 from .security import read_token
@@ -108,8 +109,8 @@ def _make_endpoint(r, db: Database, settings: Settings, limiter: Limiter):
                 user = None
                 if claims:
                     u = await repo.current_user(s, claims["sub"])
-                    if not u or not u["active"]:
-                        return _err(401, "unauthorized", "Войдите заново")
+                    if not u or not u["active"] or int(claims.get("pv") or 0) != int(u.get("pw_ver") or 0):
+                        return _err(401, "unauthorized", "Войдите заново")  # сотрудник отключён или пароль сменили
                     u = dict(u)
                     # совмещение ролей: менеджер или директор с отметкой «флорист» может и собирать букеты
                     u["roles"] = [u["role"]] + (["florist"] if u.get("also_florist") and u["role"] != "florist" else [])

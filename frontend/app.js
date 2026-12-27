@@ -20,7 +20,8 @@ const isMgr = () => ['manager', 'director'].includes(S.user?.role);
 /* Роли пользователя: основная плюс «ещё и флорист» у менеджера или директора (права проверяет сервер) */
 const hasRole = r => (S.user?.roles || [S.user?.role]).includes(r);
 const alsoFlorist = () => S.user?.role !== 'florist' && hasRole('florist');
-const home = () => ({ florist: 'assembly', director: 'fin' }[S.user?.role] || 'board');
+/* директор новой студии начинает с доски и чек-листа «Первые шаги», дальше — с финансов */
+const home = () => ({ florist: 'assembly', director: S.tenant?.first_steps ? 'board' : 'fin' }[S.user?.role] || 'board');
 const allowedPages = () => [...new Set([...(PAGES_BY_ROLE[S.user.role] || []), ...(hasRole('florist') ? FLORIST_PAGES : []),
   ...(isMgr() ? ['roles'] : []), ...(S.user.role === 'director' ? ['channels', 'integrations', 'services'] : [])])];
 const chans = () => S.tenant?.channels || S.cfg?.channels || [];
@@ -216,11 +217,12 @@ function renderShell(active) {
   $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${key}">
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}
       <nav class="nav" aria-label="Разделы">${navFor(role).map(link).join('')}</nav>
-      <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><button id="logout1">Выйти</button></div></aside>
+      <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><div class="me-btns"><button id="pw1" aria-label="Сменить пароль" title="Сменить пароль">Пароль</button><button id="logout1">Выйти</button></div></div></aside>
     <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}<span class="mob-me">${roleText()}</span>${canNotify() ? `<a class="mob-bell" href="#notify" data-nav-bell aria-label="Уведомления">${icon('bell')}<span class="count hide" data-count="notify"></span></a>` : ''}</div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${tabsFor(role).map(link).join('')}</nav></div></div>`;
   $('#logout1').onclick = () => logout();
+  $('#pw1').onclick = () => pwModal();
   $$('[data-br-pick]').forEach(x => x.onchange = () => setBranch(x.value));
   $('#skip').onclick = () => $('#main').focus();
   setActive(active);
@@ -289,6 +291,7 @@ async function route() {
   const my = ++S.nav; stopPoll(); S.pollFn = null;
   const [name, arg] = location.hash.slice(1).split('/');
   $('#modal-root').innerHTML = '';
+  if (name === 'join' || name === 'reset') return pages.link(name, arg);  // ссылка приглашения или сброса — без входа
   if (!S.token) { if (name !== 'login') return go('login', null, true); return pages.login(); }
   if (name === 'login' || !name) return go(home(), null, true);
   const allowed = allowedPages();
@@ -912,6 +915,109 @@ pages.login = async () => {
   draw();
 };
 
+/* ---------- первые шаги новой студии (PRD-6) ---------- */
+const FIRST_STEPS = {
+  order: ['#new', 'Создайте первый заказ', 'Вставьте сообщение клиента — имя, телефон, адрес и время подставятся сами'],
+  team: ['#team', 'Пригласите сотрудника', 'Ссылка в WhatsApp — пароль сотрудник придумает сам'],
+  stock: ['#stock', 'Заполните склад', 'Типовые цветы и материалы из шаблона — отметьте свои'],
+  fixed: ['#fixed', 'Добавьте постоянный расход', 'Аренда, связь, интернет — каждый месяц попадут в финансы'],
+  payroll: ['#payroll', 'Свяжите сотрудника с зарплатой', 'Оклад и процент — ведомость посчитается сама'],
+};
+async function firstStepsBox(box, my) {
+  if (!box || S.user.role !== 'director' || !S.tenant.first_steps) return;
+  let r; try { r = await api('GET', '/first-steps'); } catch { return; }
+  if (stale(my)) return;
+  if (r.hidden) { S.tenant.first_steps = false; return; }
+  const all = r.done === r.total;
+  box.innerHTML = `<section class="card fsteps" aria-labelledby="fs-h"><div class="fs-top"><div><h2 id="fs-h">${all ? 'Студия готова к работе' : 'Первые шаги'}</h2>
+      <p class="muted small">${all ? 'Все шаги пройдены. Чек-лист можно скрыть.' : 'С чего начать. Отметка ставится сама, когда шаг сделан.'}</p></div>
+      <div class="fs-prog"><b>${r.done} из ${r.total}</b><span class="fs-bar" role="progressbar" aria-label="Пройдено шагов" aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${r.done}"><i style="width:${Math.round(r.done / r.total * 100)}%"></i></span></div></div>
+    <ol class="fs-list">${r.steps.map(s => { const [h, t, d] = FIRST_STEPS[s.key]; return `<li class="${s.done ? 'done' : ''}" data-step="${s.key}"><span class="fs-ic" aria-hidden="true">${s.done ? '✓' : ''}</span><div>${s.done ? `<b>${t}</b><span class="small muted">Готово</span>` : `<a href="${h}"><b>${t}</b></a><span class="small muted">${d}</span>`}</div></li>`; }).join('')}</ol>
+    <div class="fs-foot"><button class="btn sm${all ? ' pri' : ''}" id="fs-hide" type="button">${all ? 'Скрыть чек-лист' : 'Скрыть'}</button></div></section>`;
+  $('#fs-hide').onclick = async e => {
+    busy(e.target, true);
+    try { await api('POST', '/first-steps/hide', { hidden: true }); S.tenant.first_steps = false; box.innerHTML = ''; toast('Чек-лист скрыт', 'good'); }
+    catch (x) { busy(e.target, false); toast(errMsg(x), 'bad'); }
+  };
+}
+/* Одноразовая ссылка (приглашение или сброс пароля): показывается один раз, отправляется в WhatsApp или копируется */
+function shareLinkModal(title, path, text, note) {
+  const url = location.origin + path;
+  modal({ title, body: `<p class="muted small">${note}</p><div class="fld"><label for="sl-url">Ссылка</label><input id="sl-url" readonly value="${esc(url)}"></div>
+      <p class="small"><b>Ссылка показывается один раз</b> — отправьте или скопируйте её сейчас.</p>`,
+    actions: [{ label: 'Отправить в WhatsApp', cls: 'pri', stay: true, onClick: () => { window.open('https://wa.me/?text=' + encodeURIComponent(text + '\n' + url), '_blank', 'noopener'); } },
+      { label: 'Скопировать', stay: true, onClick: async () => { try { await navigator.clipboard.writeText(url); toast('Ссылка скопирована', 'good'); } catch { $('#sl-url').select(); toast('Выделите ссылку и скопируйте', 'bad'); } } },
+      { label: 'Готово' }],
+    onOpen: () => $('#sl-url').addEventListener('focus', e => e.target.select()) });
+}
+function pwModal() {
+  modal({ title: 'Сменить пароль', body: `<form id="pwf" novalidate><div class="fld" data-fld="old"><label for="pw-old">Текущий пароль</label><input id="pw-old" name="old" type="password" autocomplete="current-password"></div>
+      <div class="fld" data-fld="new"><label for="pw-new">Новый пароль (от 8 символов)</label><input id="pw-new" name="new" type="password" autocomplete="new-password"></div>
+      <p class="muted small">На других телефонах и компьютерах нужно будет войти заново.</p><button type="submit" hidden></button></form>`,
+    actions: [{ label: 'Отмена' }, { label: 'Сменить пароль', cls: 'pri', stay: true, onClick: async close => {
+      const f = $('#pwf'); fieldErrors(f, {});
+      try { const r = await api('POST', '/me/password', Object.fromEntries(new FormData(f)), { retry: false }); setSession(r); close(); toast('Пароль изменён', 'good'); }
+      catch (x) { if (x.status === 422) fieldErrors(f, x.fields); else toast(errMsg(x), 'bad'); }
+    } }],
+    onOpen: () => { $('#pwf').onsubmit = e => { e.preventDefault(); $('#m-actions .btn.pri').click(); }; } });
+}
+/* Шаблон склада: типовые позиции студии в Казахстане, с другими названиями для поиска; цены — при первой накладной */
+async function stockTemplateModal(onDone) {
+  let r; try { r = await api('GET', '/first-steps/stock-template'); } catch (x) { toast(errMsg(x), 'bad'); return; }
+  const grp = (k, h) => `<h3 class="tpl-h">${h}</h3><div class="tpl-grid">${r.items.filter(i => i.kind === k).map(i => `<label class="tpl-i${i.exists ? ' off' : ''}"><input type="checkbox" value="${esc(i.name)}" ${i.exists ? 'disabled checked' : 'checked'}><span><b>${esc(i.name)}</b>${i.exists ? '<span class="muted small">уже есть</span>' : i.aliases ? `<span class="muted small">${esc(i.aliases)}</span>` : ''}</span></label>`).join('')}</div>`;
+  const boxes = () => $$('#m-body input[type=checkbox]:not(:disabled)');
+  modal({ title: 'Склад из шаблона', body: `<p class="muted small">Отметьте, что продаёте. Позиции появятся с остатком 0 и без цен — их впишете при первой накладной. Другие названия помогают найти цветок в заказе.</p>
+      <div class="row wrap" style="gap:8px;margin:10px 0"><button class="btn sm" type="button" id="tpl-all">Отметить все</button><button class="btn sm" type="button" id="tpl-none">Снять все</button><span class="muted small" id="tpl-n" aria-live="polite"></span></div>
+      ${grp('flower', 'Цветы и зелень')}${grp('material', 'Материалы')}<div class="alert bad hide" id="merr" role="alert"></div>`,
+    actions: [{ label: 'Отмена' }, { label: 'Добавить на склад', cls: 'pri', stay: true, onClick: async close => {
+      const names = boxes().filter(x => x.checked).map(x => x.value), err = $('#merr');
+      if (!names.length) { err.textContent = 'Отметьте хотя бы одну позицию'; err.classList.remove('hide'); return; }
+      try {
+        const x = await api('POST', '/first-steps/stock-template', { names, ...(S.branch ? { branch_id: S.branch } : {}) });
+        close(); toast(`На склад добавлено: ${x.added.length} ${plural(x.added.length, 'позиция', 'позиции', 'позиций')}`, 'good'); onDone?.();
+      } catch (e) { err.textContent = errMsg(e); err.classList.remove('hide'); }
+    } }],
+    onOpen: () => {
+      const cnt = () => { const n = boxes().filter(x => x.checked).length; $('#tpl-n').textContent = `Отмечено: ${n}`; };
+      $('#tpl-all').onclick = () => { boxes().forEach(x => x.checked = true); cnt(); };
+      $('#tpl-none').onclick = () => { boxes().forEach(x => x.checked = false); cnt(); };
+      $('#m-body').addEventListener('change', cnt); cnt();
+    } });
+}
+/* Страница по ссылке без входа: приглашение сотрудника или новый пароль */
+pages.link = async (kind, token) => {
+  const box = inner => { $('#app').innerHTML = `<div class="login"><div class="box"><div class="card"><div class="logo-big">${LOGO}</div>${inner}</div></div></div>`; };
+  const bad = m => { box(`<h1>Ссылка не работает</h1><p class="lead">${esc(m)}</p><a class="btn pri big" href="#login">Перейти ко входу</a>`); };
+  box('<h1>Лотос CRM</h1><p class="lead">Проверяем ссылку…</p>');
+  let r;
+  try { r = await api('GET', '/auth/link/' + encodeURIComponent(token || ''), undefined, { retry: false }); }
+  catch (e) { return bad(e.status === 404 ? e.message : errMsg(e)); }
+  if (r.kind !== (kind === 'join' ? 'invite' : 'reset')) return bad('Ссылка недействительна. Попросите новую.');
+  const inv = r.kind === 'invite';
+  box(`<h1>${inv ? `Приглашение в «${esc(r.studio)}»` : 'Новый пароль'}</h1>
+    <p class="lead">${inv ? `Роль — ${ROLE_RU[r.role].toLowerCase()}. Заполните поля и сразу войдёте в студию. Почта и пароль — для входа в следующий раз.` : `${esc(r.name)} · ${esc(r.email)}. После сохранения старый пароль перестанет работать, а на других устройствах нужно будет войти заново.`}</p>
+    <form id="jf" novalidate>${inv ? `<div class="fld" data-fld="name"><label for="j-name">Ваше имя</label><input id="j-name" name="name" autocomplete="name" maxlength="80"></div>
+      <div class="fld" data-fld="email"><label for="j-email">Почта (логин)</label><input id="j-email" name="email" type="email" autocomplete="username" placeholder="name@mail.kz"></div>` : `<input type="email" name="username" autocomplete="username" value="${esc(r.email)}" hidden>`}
+      <div class="fld" data-fld="password"><label for="j-pw">${inv ? 'Пароль' : 'Новый пароль'} (от 8 символов)</label><input id="j-pw" name="password" type="password" autocomplete="new-password"></div>
+      <button class="btn pri big" type="submit">${inv ? 'Войти в студию' : 'Сохранить и войти'}</button>
+      <p class="small muted" style="text-align:center;margin-top:12px">Ссылка одноразовая и действует до ${fmtWhen(r.expires_at)}.</p>
+      <div class="alert bad hide" id="lerr" role="alert" style="margin:12px 0 0"></div></form>`);
+  $('#jf input:not([hidden])').focus();
+  $('#jf').onsubmit = async e => {
+    e.preventDefault(); const f = e.target, err = $('#lerr'); fieldErrors(f, {}); err.classList.add('hide');
+    const body = Object.fromEntries(new FormData(f)); delete body.username; body.token = token;
+    const b = $('button[type=submit]', f); busy(b, true, inv ? 'Входим…' : 'Сохраняем…');
+    try {
+      const res = await api('POST', inv ? '/auth/join' : '/auth/reset', body, { timeout: 20000, retry: false });
+      setSession(res); history.replaceState(null, '', '#' + home()); toast(inv ? `Добро пожаловать в «${res.tenant.name}»` : 'Пароль сохранён', 'good'); route();
+    } catch (x) {
+      busy(b, false);
+      if (x.status === 404) return bad(x.message);
+      if (x.fields && Object.keys(x.fields).length) fieldErrors(f, x.fields); else { err.textContent = errMsg(x); err.classList.remove('hide'); }
+    }
+  };
+};
+
 /* ---------- доска заказов ---------- */
 const COLS = ['new', 'assembling', 'ready', 'delivery', 'done'];
 /* Неоплаченный заказ (флористу оплата не приходит — у него не подсвечиваем) */
@@ -936,13 +1042,14 @@ function orderCard(o, withDay) {
 }
 pages.board = async (_, my) => {
   const f = S.board;
-  view().innerHTML = `<div id="head"></div><div id="rem"></div>
+  view().innerHTML = `<div id="head"></div><div id="fsteps"></div><div id="rem"></div>
     <div class="toolbar"><div class="chips" id="dates">${[['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['after', 'Послезавтра'], ['all', 'Все даты']].map(([k, l]) => `<button class="chip ${f.date === k ? 'on' : ''}" data-d="${k}">${l}</button>`).join('')}</div>
       <input class="search" type="search" id="q" placeholder="Поиск: заказчик, получатель, телефон, адрес, №" value="${esc(f.q)}" aria-label="Поиск по заказам">
       <select id="ch" aria-label="Канал"><option value="">Все каналы</option>${chans().map(c => `<option ${f.channel === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <label class="chip ${f.changed ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="chg" ${f.changed ? 'checked' : ''} style="width:auto;min-height:0"> Только изменённые</label>
       <label class="chip chip-debt ${f.debt ? 'on' : ''}" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="debt" ${f.debt ? 'checked' : ''} style="width:auto;min-height:0"> Не оплачено <span id="debt-n"></span></label></div>
     <div id="list">${skeleton(3)}</div>`;
+  firstStepsBox($('#fsteps'), my);
   const load = async () => {
     // поиск ищет по всем датам: клиент звонит про заказ, а менеджер не помнит, на какой он день
     const qs = new URLSearchParams({ date: f.q ? 'all' : f.date }); if (f.q) qs.set('q', f.q); if (f.channel) qs.set('channel', f.channel); if (f.changed) qs.set('changed', '1');
@@ -1778,7 +1885,9 @@ pages.stock = async (_, my) => {
     if ($('#resDays')) $('#resDays').value = resDays ?? '';
     $('#list').innerHTML = items.length ? `${minus ? `<div class="alert bad"><b>В минусе: ${minus}</b>Цветы продали раньше накладной — проведите приход, чтобы погасить минус.</div>` : ''}${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card st-list" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div>${i.aliases ? `<div class="muted small">также: ${esc(i.aliases)}</div>` : ''}<div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}${i.last_cost ? ` · закупка ${money(i.last_cost)}` : ''}` : ''}</div></div>
       <div class="st-qty"><b class="${i.qty < 0 ? 'neg' : ''}">${i.qty}</b> <span class="muted">${esc(i.unit)}</span>${i.reserved ? `<span class="st-res">в резерве ${i.reserved} · <b class="${i.free < 0 ? 'neg' : ''}">свободно ${i.free}</b></span>` : ''}</div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
-      : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
+      : `<div class="card empty"><b>Склад пуст</b>${isM ? 'Заполните его шаблоном типовых цветов и материалов или добавьте позиции по одной.<div style="margin-top:14px"><button class="btn pri" data-tpl>Заполнить из шаблона</button></div>' : 'Позиции добавляет менеджер.'}</div>`;
+    if (isM && items.length) $('#list').insertAdjacentHTML('beforeend', '<p style="margin-top:10px"><button class="btn sm" data-tpl>Добавить типовые позиции из шаблона</button></p>');
+    $$('[data-tpl]').forEach(b => b.onclick = () => stockTemplateModal(load));
   };
   const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; neg = !!r.allow_negative; resDays = r.reserve_days ?? null; draw(); };
   $('#negOk')?.addEventListener('change', async e => {
@@ -2235,10 +2344,14 @@ pages.team = async (_, my) => {
         ${u.role !== 'florist' ? `<label class="chk-inline"><input type="checkbox" data-also="${u.id}" ${u.also_florist ? 'checked' : ''}> ещё и флорист</label>` : ''}</div>`;
     const brCtl = u => !multi() ? '' : u.role === 'director' ? '<span class="muted small">все точки</span>'
       : iAmDir && !ro ? `<select data-setbr="${u.id}" aria-label="Точка: ${esc(u.name)}">${brOptions(u.branch_id || '', true)}</select>` : `<span class="muted small">${u.branch_id ? esc(brName(u.branch_id)) : 'все точки'}</span>`;
-    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div>${multi() ? `<div class="row wrap" style="margin-top:6px;gap:6px;align-items:center">${icon('pin')}${brCtl(u)}</div>` : ''}</div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button>`}</div>`).join('')}</div>
-      <div class="card"><h2>Добавить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<form id="tf" novalidate><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
+    view().innerHTML = pageHead('Команда', 'Сотрудники студии, их роли и доступ', '<a class="btn" href="#roles">Роли и права</a>' + (iAmDir ? '<a class="btn" href="#channels">Каналы и город</a><a class="btn" href="#integrations">Площадки</a>' : '')) + `<div class="two"><div class="card"><h2>Сотрудники</h2>${r.users.map(u => `<div class="list-row"><div class="grow"><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="badge b-cancelled">Отключён</span>'}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}<div style="margin-top:6px">${roleCtl(u)}</div>${multi() ? `<div class="row wrap" style="margin-top:6px;gap:6px;align-items:center">${icon('pin')}${brCtl(u)}</div>` : ''}</div>${u.id === S.user.id ? '<span class="muted small">это вы</span>' : ro ? '' : `<div class="col-btns">${iAmDir && u.active ? `<button class="btn sm" data-reset="${u.id}" data-name="${esc(u.name)}">Сбросить пароль</button>` : ''}<button class="btn sm" data-tog="${u.id}" data-to="${!u.active}">${u.active ? 'Отключить' : 'Включить'}</button></div>`}</div>`).join('')}</div>
+      <div class="card"><h2>Пригласить сотрудника</h2>${ro ? '<p class="muted small">В общей демо-студии это закрыто: изменения увидели бы все тестировщики. Зарегистрируйте свою студию на странице входа — это бесплатно.</p>' : `<p class="muted small">Ссылка на 72 часа: сотрудник откроет её, сам укажет имя, почту и пароль и сразу войдёт. Одна ссылка — один сотрудник.</p>
+      <div class="row wrap inv-row"><select id="inv-role" aria-label="Роль приглашённого"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select><button class="btn pri" id="inv-go" type="button">Создать ссылку</button></div>
+      <div id="invs"></div>
+      <details class="add-pw"><summary class="muted">Добавить самому, с паролем</summary><form id="tf" novalidate style="margin-top:12px"><div class="fld" data-fld="name"><label for="t-name">Имя</label><input id="t-name" name="name" type="text" maxlength="80" autocomplete="off"></div><div class="fld" data-fld="email"><label for="t-email">Почта (логин)</label><input id="t-email" name="email" type="email"></div>
       <div class="fld" data-fld="password"><label for="t-pw">Пароль (от 8 символов)</label><input id="t-pw" name="password" type="text" autocomplete="off"></div><div class="fld" data-fld="role"><label for="t-role">Роль</label><select id="t-role" name="role"><option value="florist">Флорист</option><option value="manager">Менеджер</option>${iAmDir ? '<option value="director">Директор (финансы)</option>' : ''}</select></div>
-      <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn pri" type="submit">Добавить</button></form>`}</div></div>`;
+      <label class="chk-inline hide" id="t-also-box" style="margin-bottom:12px"><input type="checkbox" name="also_florist" id="t-also"> ещё и собирает букеты (флорист)</label><button class="btn" type="submit">Добавить</button></form></details>`}</div></div>`;
+    if (!ro) loadInvites();
     if ($('#tf')) {
       $('#t-role').onchange = () => $('#t-also-box').classList.toggle('hide', $('#t-role').value === 'florist');
       $('#tf').onsubmit = async e => { e.preventDefault(); fieldErrors($('#tf'), {}); const b = $('button', e.target); busy(b, true); const body = Object.fromEntries(new FormData(e.target)); body.also_florist = $('#t-also').checked; try { await api('POST', '/team', body); toast('Сотрудник добавлен', 'good'); await draw(); } catch (x) { busy(b, false); if (x.status === 422 || x.status === 409) fieldErrors($('#tf'), x.fields); else toast(errMsg(x), 'bad'); } };
@@ -2257,7 +2370,35 @@ pages.team = async (_, my) => {
       if (r1) setRoles(r1.dataset.setrole, { role: r1.value });
       if (a) setRoles(a.dataset.also, { also_florist: a.checked });
     };
-    view().onclick = async e => { const b = e.target.closest('[data-tog]'); if (!b) return; busy(b, true); try { await api('POST', `/team/${b.dataset.tog}/active`, { active: b.dataset.to === 'true' }); await draw(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); } };
+    view().onclick = async e => {
+      const inv = e.target.closest('#inv-go'), rv = e.target.closest('[data-revoke]'), rs = e.target.closest('[data-reset]');
+      if (inv) {
+        busy(inv, true);
+        try {
+          const role = $('#inv-role').value, x = await api('POST', '/team/invites', { role }, { retry: false });
+          shareLinkModal('Ссылка-приглашение', x.path, `Приглашение в «${S.tenant.name}» (${ROLE_RU[role].toLowerCase()}). Откройте ссылку, укажите имя, почту и пароль:`,
+            `Роль — ${ROLE_RU[role].toLowerCase()}. Ссылка действует 72 часа и только для одного человека. Пока её не открыли, её можно отозвать.`);
+          loadInvites();
+        } catch (x) { toast(errMsg(x), 'bad'); }
+        busy(inv, false); return;
+      }
+      if (rv) { busy(rv, true); try { await api('POST', `/team/invites/${rv.dataset.revoke}/revoke`); toast('Ссылка отозвана', 'good'); } catch (x) { toast(errMsg(x), 'bad'); } loadInvites(); return; }
+      if (rs) {
+        busy(rs, true);
+        try {
+          const x = await api('POST', `/team/${rs.dataset.reset}/reset-link`, {}, { retry: false });
+          shareLinkModal(`Новый пароль: ${rs.dataset.name}`, x.path, 'Ссылка, чтобы задать новый пароль в Лотос CRM:',
+            `Ссылка действует 24 часа и один раз. Когда ${esc(rs.dataset.name)} задаст новый пароль, старый перестанет работать, а вход на других устройствах закончится. Прежние ссылки сброса для этого сотрудника больше не работают.`);
+        } catch (x) { toast(errMsg(x), 'bad'); }
+        busy(rs, false); return;
+      }
+      const b = e.target.closest('[data-tog]'); if (!b) return; busy(b, true); try { await api('POST', `/team/${b.dataset.tog}/active`, { active: b.dataset.to === 'true' }); await draw(); } catch (x) { busy(b, false); toast(errMsg(x), 'bad'); }
+    };
+  };
+  const loadInvites = async () => {
+    let r; try { r = await api('GET', '/team/invites'); } catch { return; }
+    if (stale(my) || !$('#invs')) return;
+    $('#invs').innerHTML = r.invites.length ? `<h3 class="inv-h">Ждут ответа</h3>${r.invites.map(i => `<div class="list-row"><div class="grow"><b>${ROLE_RU[i.role]}</b><div class="muted small">до ${fmtWhen(i.expires_at)}${i.created_by ? ' · создал(а) ' + esc(i.created_by) : ''}</div></div><button class="btn sm" data-revoke="${i.id}">Отозвать</button></div>`).join('')}` : '';
   };
   await draw();
 };
@@ -2370,8 +2511,9 @@ pages.more = async () => {
   const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[1]])];
   const setup = [...(role === 'director' ? [['services', 'Услуги и цены'], ['clients', 'Бонусы и скидки — в «Клиентах»'], ['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : []), ...(isMgr() ? [['roles', 'Роли и права']] : [])];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}</div>`
-    + (setup.length ? `<h2 class="more-h">Настройки студии</h2><div class="card" style="padding:4px 18px">${setup.map(([h, l]) => row(h, l)).join('')}</div>` : '') + `<div class="card" style="padding:4px 18px"><div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn danger" id="lo">Выйти</button></div></div>`;
+    + (setup.length ? `<h2 class="more-h">Настройки студии</h2><div class="card" style="padding:4px 18px">${setup.map(([h, l]) => row(h, l)).join('')}</div>` : '') + `<div class="card" style="padding:4px 18px"><div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn" id="pw2">Сменить пароль</button><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
+  $('#pw2').onclick = () => pwModal();
 };
 
 /* ---------- финансы (директор) ---------- */

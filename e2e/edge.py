@@ -41,8 +41,9 @@ with sync_playwright() as p:
     check("регистрация: пустая форма подсвечивает поля", pg.locator(".fld.err").count() >= 3)
     pg.fill("#r-studio", "Студия «Ромашка»"); pg.fill("#r-name", "Динара"); pg.fill("#r-email", f"dinara{int(time.time())}@mail.kz"); pg.fill("#r-pw", "supersecret1")
     pg.click("#lf button[type=submit]"); pg.wait_for_selector("#view h1")
-    # владелец новой студии — директор: его стартовый экран «Финансы»; доску заказов открываем сами
-    check("регистрация: владелец попал в свою студию (финансы)", pg.inner_text("#view h1").startswith("Финансы"))
+    # владелец новой студии — директор: первый экран — доска заказов с чек-листом «Первые шаги» (PRD-6)
+    pg.wait_for_selector(".fsteps")
+    check("регистрация: владелец попал в свою студию (доска и «Первые шаги»)", pg.inner_text("#view h1").startswith("Заказы"))
     pg.goto(BASE + "/#board"); pg.wait_for_function("() => (document.querySelector('#view h1')?.innerText || '').startsWith('Заказы')")
     check("своя студия: пустое состояние вместо ошибки", "Заказов пока нет" in pg.inner_text("#view") and pg.locator(".errbox").count() == 0)
     check("своя студия: нет демо-баннера", pg.locator(".demo-bar").count() == 0)
@@ -69,7 +70,7 @@ with sync_playwright() as p:
 
     # неизвестный маршрут и чужие страницы
     pg.goto(BASE + "/#abracadabra"); pg.wait_for_selector("#view h1")
-    check("неизвестный адрес ведёт на стартовый экран роли (директор — «Финансы»)", pg.inner_text("#view h1").startswith("Финансы"))
+    check("неизвестный адрес ведёт на стартовый экран роли (директор новой студии — доска)", pg.inner_text("#view h1").startswith("Заказы"))
     pg.goto(BASE + "/#order/00000000-0000-0000-0000-000000000000"); pg.wait_for_selector(".errbox")
     check("несуществующий заказ: понятное сообщение", "не найден" in pg.inner_text(".errbox").lower() and pg.locator("#retry").count() == 1)
     pg.goto(BASE + "/#order/not-a-uuid"); pg.wait_for_selector(".errbox")
