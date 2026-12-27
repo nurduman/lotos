@@ -27,21 +27,23 @@ def test_features_defaults_groups_and_overrides():
     tid = str(uuid.uuid4())
     f = ex.features(tid, {})
     assert f["parse_v2"] is False and f["form_draft"] is False
-    assert f["onboarding"] in ex.EXPERIMENTS["onboarding"]
-    assert ex.features(tid, None)["onboarding"] == f["onboarding"]  # группа стабильна
-    other = "checklist" if f["onboarding"] == "control" else "control"
-    assert ex.features(tid, {"onboarding": other, "parse_v2": True}) | {} == {**f, "onboarding": other, "parse_v2": True}
-    assert ex.features(tid, {"onboarding": "мусор"})["onboarding"] == f["onboarding"]
-    groups = {ex.group("onboarding", str(uuid.uuid4())) for _ in range(200)}
-    assert groups == {"control", "checklist"}  # обе группы встречаются
+    assert ex.features(tid, {"parse_v2": True}) == {**f, "parse_v2": True}
+    # группа эксперимента стабильна и обе группы встречаются (механизм остаётся для следующих экспериментов)
+    ex.EXPERIMENTS["probe"] = ("control", "variant")
+    try:
+        g = ex.features(tid, None)["probe"]
+        assert ex.features(tid, {})["probe"] == g and ex.features(tid, {"probe": "мусор"})["probe"] == g
+        assert {ex.group("probe", str(uuid.uuid4())) for _ in range(200)} == {"control", "variant"}
+    finally:
+        del ex.EXPERIMENTS["probe"]
+    assert "onboarding" not in f  # Э3 закрыт: чек-лист у всех новых студий (PRD-6)
 
 
 def test_clean_event_whitelist():
     fid = str(uuid.uuid4())
     assert ex.clean_event("form_started", {"form_id": fid, "form": "new", "via": "paste"}) == {"form_id": fid, "form": "new", "via": "paste"}
-    assert ex.clean_event("onboarding_hidden", {"steps_done": 2}) == {"steps_done": 2}
     for name, props in [("order_saved", {}), ("form_started", {"form": "other"}), ("form_started", {"text": "Абая 10"}),
-                        ("form_started", {"form_id": "x" * 100}), ("onboarding_hidden", {"steps_done": True}), ("form_started", [1])]:
+                        ("form_started", {"form_id": "x" * 100}), ("onboarding_hidden", {"steps_done": 2}), ("form_started", [1])]:
         with pytest.raises(ex.BadEvent):
             ex.clean_event(name, props)
     assert ex.form_id("<script>") is None and ex.form_id(fid) == fid
@@ -72,7 +74,7 @@ def mgr(server):
 
 def test_me_and_login_expose_features(server, mgr):
     t = mgr.get("/api/me", expect=200).json()["tenant"]
-    assert set(t["features"]) == {"parse_v2", "form_draft", "onboarding"}
+    assert set(t["features"]) == {"parse_v2", "form_draft"}
     r = Client(server).post("/api/auth/demo", {"role": "florist"}, expect=200).json()
     assert r["tenant"]["features"] == t["features"]
 
@@ -126,11 +128,12 @@ def test_parse_v2_flag_marks_version(server, mgr):
 def test_register_logs_group_and_metrics_script(server, mgr):
     email = f"m{uuid.uuid4().hex[:8]}@studio.kz"
     r = Client(server).post("/api/auth/register", {"studio": "Метрики", "name": "Влад", "email": email, "password": "Metrics2026"}, expect=201).json()
-    grp = r["tenant"]["features"]["onboarding"]
-    assert owner(f"SELECT props->>'onboarding' FROM product_events e JOIN users u ON u.id = e.user_id WHERE e.name = 'studio_registered' AND u.email = '{email}'") == grp
+    grp = "все"  # Э3 закрыт: группы больше нет
+    assert owner(f"SELECT count(*) FROM product_events e JOIN users u ON u.id = e.user_id WHERE e.name = 'studio_registered' AND u.email = '{email}'") == "1"
     # события другой студии не видны роли приложения (RLS)
     me = Client(server, r["token"])
-    me.post("/api/track", {"name": "onboarding_step_done", "props": {"step": "team"}}, expect=200)
+    me.get("/api/first-steps", expect=200)
+    me.post("/api/track", {"name": "form_started", "props": {"form": "new", "via": "typing", "form_id": uuid.uuid4().hex}}, expect=200)
     tid = owner(f"SELECT tenant_id FROM users WHERE email = '{email}'")
     app = subprocess.run(app_psql(),
                          input=f"BEGIN; SELECT set_config('app.tenant_id', '{tid}', true) \\g /dev/null\nSELECT count(DISTINCT tenant_id) FROM product_events;\nSELECT count(*) FROM parse_log;\nCOMMIT;",

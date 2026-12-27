@@ -154,7 +154,7 @@ with sync_playwright() as p:
     chips = ow.locator("#chs [data-ch]").all_inner_texts()
     check("в новом заказе — свой список каналов", "Wolt" in chips and "Свой сайт" in chips and "Telegram" not in chips, chips)
     # добавить менеджера, который ещё и флорист
-    ow.goto(BASE + "/#team"); ow.wait_for_selector("#tf")
+    ow.goto(BASE + "/#team"); ow.wait_for_selector(".add-pw summary"); ow.click(".add-pw summary"); ow.wait_for_selector("#tf")
     me = f"mgr-{uuid.uuid4().hex[:8]}@studio.kz"
     ow.fill("#t-name", "Айгуль"); ow.fill("#t-email", me); ow.fill("#t-pw", "password123")
     ow.select_option("#t-role", "manager")

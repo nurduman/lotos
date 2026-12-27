@@ -48,7 +48,7 @@ for p in ["/api/me", "/api/config", "/api/orders?date=all", "/api/clients", "/ap
     if m > 1500: slow.append((p, round(m)))
 check("все запросы быстрее 1.5 с", not slow, slow)
 s, me, _ = call("GET", "/api/me", token=tok)
-check("флаги функций в /api/me", s == 200 and {"parse_v2", "form_draft", "onboarding"} <= set(me.get("tenant", {}).get("features", {})), s)
+check("флаги функций в /api/me", s == 200 and {"parse_v2", "form_draft"} <= set(me.get("tenant", {}).get("features", {})), s)
 s, _, _ = call("POST", "/api/track", {"name": "nope", "props": {}}, token=tok)
 check("неизвестное событие отклоняется (422)", s == 422, s)
 s, _, _ = call("GET", "/api/orders")

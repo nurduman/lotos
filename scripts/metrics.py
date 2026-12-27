@@ -82,8 +82,9 @@ Q = {
         GROUP BY 1, 2 ORDER BY 1, 2""",
     # ---------- Э3: активация новых студий ----------
     "e3_activation": f"""
-        SELECT x.props ->> 'onboarding' AS grp,
+        SELECT coalesce(x.props ->> 'onboarding', 'все') AS grp,
                count(*) AS studios,
+               count(*) FILTER (WHERE a.first_order < x.created_at + interval '1 day') AS first_day,
                count(*) FILTER (WHERE now() >= x.created_at + interval '7 days') AS mature,
                count(*) FILTER (WHERE now() >= x.created_at + interval '7 days' AND a.orders >= 3 AND a.staff >= 1) AS activated,
                percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM a.first_order - x.created_at) / 3600)
@@ -99,7 +100,7 @@ Q = {
     "e3_steps": f"""
         SELECT x.name, coalesce(x.props ->> 'step', '') AS step, count(DISTINCT x.tenant_id) AS studios
         FROM product_events x JOIN tenants t ON t.id = x.tenant_id AND NOT t.is_demo
-        WHERE x.name IN ('onboarding_step_done', 'onboarding_hidden') AND {PERIOD}
+        WHERE x.name IN ('onboarding_step_done', 'onboarding_hidden', 'invite_created', 'invite_accepted') AND {PERIOD}
         GROUP BY 1, 2 ORDER BY 1, 2""",
 }
 
@@ -149,11 +150,11 @@ def report(m: dict, d_from: date, d_to: date) -> str:
     for r in m["e2_events"]:
         L.append(f"  {r['name']}{' · ' + r['answer'] if r['answer'] else ''}: {r['n']}")
     L.append("")
-    L.append("Э3. Активация новых студий (≥ 3 заказов и ≥ 1 сотрудник за 7 дней)")
+    L.append("Первые шаги новой студии (PRD-6; до 27.12 — эксперимент Э3 с группами control/checklist, после — чек-лист у всех, группа «все»)")
     if not m["e3_activation"]:
         L.append("  регистраций за период нет")
     for r in m["e3_activation"]:
-        L.append(f"  группа {r['grp']}: студий {r['studios']}, прошло 7 дней {r['mature']}, активировано {r['activated']} — {pct(r['activated'], r['mature'])} (основная); "
+        L.append(f"  группа {r['grp']}: студий {r['studios']}, первый заказ за сутки {r['first_day']} — {pct(r['first_day'], r['studios'])}; прошло 7 дней {r['mature']}, активировано {r['activated']} — {pct(r['activated'], r['mature'])} (основная); "
                  f"медиана до первого заказа {num(r['median_hours_to_first_order'])} ч")
     for r in m["e3_steps"]:
         L.append(f"  {r['name']}{' · ' + r['step'] if r['step'] else ''}: студий {r['studios']}")

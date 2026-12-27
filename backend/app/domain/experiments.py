@@ -16,10 +16,9 @@ FLAGS = {
     "form_draft": False,    # Э2: черновик формы и предупреждение при уходе
 }
 
-# Эксперименты со сплитом по студиям: ключ → варианты (первый — контроль)
-EXPERIMENTS = {
-    "onboarding": ("control", "checklist"),  # Э3: чек-лист новой студии
-}
+# Эксперименты со сплитом по студиям: ключ → варианты (первый — контроль).
+# Э3 (чек-лист новой студии) закрыт 27.12: решение владельца — «Первые шаги» видят все новые студии (PRD-6).
+EXPERIMENTS: dict[str, tuple[str, ...]] = {}
 
 
 def group(exp: str, tenant_id: str) -> str:
@@ -42,10 +41,10 @@ CLIENT_EVENTS = {
     "form_started": {"form_id": "id", "form": ("new", "edit"), "via": ("paste", "typing", "repeat")},
     "draft_restored": {"form_id": "id", "form": ("new", "edit")},
     "leave_prompt": {"form_id": "id", "form": ("new", "edit"), "answer": ("stay", "leave")},
-    "onboarding_step_done": {"step": ("team", "fixed", "order", "send")},
-    "onboarding_hidden": {"steps_done": "int"},
 }
-SERVER_EVENTS = {"order_saved", "order_edited", "studio_registered"}
+# События сервера (интерфейс их прислать не может): «Первые шаги» и приглашения — PRD-6
+SERVER_EVENTS = {"order_saved", "order_edited", "studio_registered", "onboarding_step_done", "onboarding_hidden",
+                 "invite_created", "invite_accepted", "password_reset"}
 
 
 class BadEvent(ValueError):
