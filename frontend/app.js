@@ -1034,7 +1034,8 @@ function closeOrder(o, base = {}) {
         actions: [{ label: 'Нет', onClick: async () => end(null) }, { label: 'Да, выполнен', cls: 'pri', stay: true, onClick: close => send({}, close) }], onClose: () => end(null) });
       return;
     }
-    const label = () => { const a = +$('#cl-amt')?.value || 0; return a >= left ? `Принять ${money(a)} и закрыть` : a > 0 ? `Принять ${money(a)}, остаток в долг` : 'Закрыть с долгом'; };
+    // до открытия окна поля ещё нет — в нём будет весь остаток
+    const label = () => { const a = $('#cl-amt') ? +$('#cl-amt').value || 0 : left; return a >= left ? `Принять ${money(a)} и закрыть` : a > 0 ? `Принять ${money(a)}, остаток в долг` : 'Закрыть с долгом'; };
     modal({ title: `Заказ №${o.number}: оплачен не полностью`,
       body: `<dl class="kv"><dt>Сумма заказа</dt><dd>${money(o.price)}</dd><dt>Получено</dt><dd>${money(o.paid)}</dd><dt>Осталось</dt><dd><b class="neg">${money(left)}</b></dd></dl>
         <div class="fld" style="margin-top:12px"><label for="cl-amt">Клиент доплатил сейчас, ₸</label><input id="cl-amt" type="number" min="0" max="${left}" step="500" inputmode="numeric" value="${left}"></div>
