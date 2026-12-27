@@ -950,7 +950,8 @@ async def _stock_view(c: Ctx, branch=None) -> list[dict]:
 
 @route("GET", "/api/stock", roles=ANY)
 async def stock_list(c: Ctx):
-    return {"items": await _stock_view(c, branch_scope(c, c.query.get("branch"))), "allow_negative": await repo.allow_negative(c.s, c.tid)}
+    return {"items": await _stock_view(c, branch_scope(c, c.query.get("branch"))), "allow_negative": await repo.allow_negative(c.s, c.tid),
+            "reserve_days": await repo.reserve_days(c.s, c.tid)}
 
 
 @route("POST", "/api/stock", roles=MANAGER)
@@ -1053,6 +1054,25 @@ def _money_cell(v, lo=0, hi=10_000_000):
     return n
 
 
+DOC_DATE_BACK = 60  # накладную можно провести датой поставщика не раньше 60 дней назад
+
+
+def _doc_date(c: Ctx) -> date:
+    """Дата документа поставщика: по умолчанию сегодня; не в будущем и не раньше 60 дней назад (дальше — уже закрытые месяцы)."""
+    v = str(c.body.get("doc_date") or "").strip()
+    if not v:
+        return c.today
+    try:
+        d = date.fromisoformat(v)
+    except ValueError:
+        raise ApiError(422, "validation", "Дата накладной в формате ГГГГ-ММ-ДД", {"doc_date": "Неверная дата"})
+    if d > c.today:
+        raise ApiError(422, "validation", "Дата накладной ещё не наступила", {"doc_date": "Дата в будущем"})
+    if d < c.today - timedelta(days=DOC_DATE_BACK):
+        raise ApiError(422, "validation", f"Накладная старше {DOC_DATE_BACK} дней — проведите её сегодняшней датой", {"doc_date": f"Не раньше чем {DOC_DATE_BACK} дней назад"})
+    return d
+
+
 def _idem(c: Ctx):
     k = str(c.body.get("idem") or "").strip()
     if k and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", k):
@@ -1080,6 +1100,7 @@ async def stock_receive_batch(c: Ctx):
     else:
         reason = f"Накладная: {supplier}" if supplier else legacy or "Приход по накладной"
     reason, supplier = reason[:100], supplier or legacy[:80]
+    doc_date = _doc_date(c)
     from .handlers_branches import check_branch
     branch = await check_branch(c, c.body.get("branch_id"))
     errors, lines = {}, []
@@ -1134,7 +1155,8 @@ async def stock_receive_batch(c: Ctx):
     if ids - found:
         raise ApiError(404, "not_found", "Некоторых позиций уже нет на складе — обновите страницу")
     doc = await repo.add_stock_doc(c.s, c.tid, c.user, kind="receipt", lines=len(lines) + len(clean_new), number=number, supplier=supplier,
-                                   reason=reason, total=total, doc_total=doc_total, account=account, branch=branch, idem=_idem(c))
+                                   reason=reason, total=total, doc_total=doc_total, account=account, branch=branch, idem=_idem(c),
+                                   doc_date=doc_date.isoformat())
     if doc is None:  # этот документ уже проведён — повтор не меняет остатки и расходы
         return {"received": 0, "duplicate": True, "items": await repo.list_stock(c.s)}
     for iid in sorted(ids):  # один порядок блокировок — без взаимных ожиданий с параллельной сборкой
@@ -1156,7 +1178,7 @@ async def stock_receive_batch(c: Ctx):
         if n["cost"] is not None:
             await repo.set_last_cost(c.s, item["id"], n["cost"])
     from .handlers_fin import stock_purchase_total  # итог накладной — один расход (без цен в строках — сумма документа, как раньше)
-    await stock_purchase_total(c, reason, len(lines) + len(clean_new), total or doc_total, account, doc["id"])
+    await stock_purchase_total(c, reason, len(lines) + len(clean_new), total or doc_total, account, doc["id"], doc_date)
     return {"received": len(lines) + len(clean_new), "total": total, "doc_id": doc["id"], "items": await repo.list_stock(c.s)}
 
 
@@ -1217,14 +1239,81 @@ async def stock_docs(c: Ctx):
     return {"docs": await repo.stock_docs(c.s, 50, branch_scope(c, c.query.get("branch")))}
 
 
+@route("POST", "/api/stock/docs/{id}/cancel", roles=DIRECTOR)
+async def stock_doc_cancel(c: Ctx):
+    """Отмена накладной (PRD-1) — только директор, с причиной: обратные движения по каждой строке, только если остатка хватает
+    (цветы из накладной ещё не проданы и не списаны); расход «Закуп» по накладной удаляется. Продажные и закупочные цены
+    позиций не откатываются. Шапка остаётся в журнале с отметкой «Отменена»."""
+    doc = await repo.stock_doc(c.s, uuid_ok(c.params["id"]), lock=True)
+    if not doc or not branch_allows(c, doc["branch_id"]):
+        raise ApiError(404, "not_found", "Накладная не найдена")
+    if doc["kind"] != "receipt":
+        raise ApiError(409, "not_receipt", "Отменить можно только накладную прихода")
+    if doc["cancelled_at"]:
+        raise ApiError(409, "cancelled", "Накладная уже отменена")
+    why = " ".join(str(c.body.get("reason") or "").split())
+    if not why:
+        raise ApiError(422, "validation", "Напишите причину отмены", {"reason": "Обязательное поле"})
+    if len(why) > 200:
+        raise ApiError(422, "validation", "Слишком длинно", {"reason": "Максимум 200 символов"})
+    moves = [m for m in await repo.doc_moves(c.s, doc["id"]) if m["qty"] > 0]
+    short = []
+    for m in moves:  # блокировки в порядке id — как при сборке и приходе
+        it = await repo.stock_item(c.s, m["item_id"], lock=True)
+        if not it or it["qty"] < m["qty"]:
+            short.append(f"{m['name']}: пришло {m['qty']}, на складе {it['qty'] if it else 0} {m['unit']}")
+    if short:
+        raise ApiError(409, "insufficient", "Часть цветов из накладной уже продана или списана — отменить нельзя. " + "; ".join(short[:5]),
+                       extra={"short": short})
+    label = f"Отмена накладной{' №' + doc['number'] if doc['number'] else ''}: {why}"[:100]
+    for m in moves:
+        await repo.stock_change(c.s, c.tid, c.user, m["item_id"], -m["qty"], "writeoff", label, doc_id=doc["id"])
+    from . import repo_fin
+    removed = await repo_fin.delete_stock_expense(c.s, doc["id"])
+    await repo.cancel_stock_doc(c.s, doc["id"], c.user, why)
+    return {"ok": True, "returned": len(moves), "expense_removed": removed, "items": await _stock_view(c)}
+
+
+@route("GET", "/api/stock/losses", roles=MANAGER)
+async def stock_losses(c: Ctx):
+    """Отчёт «Потери» за месяц: по причинам и позициям, количество и сумма по закупочной цене."""
+    m = str(c.query.get("month") or c.today.strftime("%Y-%m"))
+    try:
+        start = date.fromisoformat(m + "-01")
+    except ValueError:
+        raise ApiError(422, "validation", "Месяц в формате ГГГГ-ММ", {"month": "Неверный месяц"})
+    end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    rows = await repo.losses(c.s, start.isoformat(), end.isoformat(), branch_scope(c, c.query.get("branch")))
+    by = {}
+    for r in rows:
+        g = by.setdefault(r["reason"], {"reason": r["reason"], "qty": 0, "amount": 0, "items": []})
+        g["amount"] += r["amount"] or 0
+        g["items"].append({k: r[k] for k in ("item_id", "name", "unit", "qty", "amount", "estimated")})
+    groups = sorted(by.values(), key=lambda g: -g["amount"])
+    for g in groups:
+        g["lines"] = len(g["items"])
+        g.pop("qty")
+    return {"month": start.strftime("%Y-%m"), "total": sum(g["amount"] for g in groups), "groups": groups,
+            "estimated": any(r["estimated"] for r in rows)}
+
+
 @route("PATCH", "/api/settings/stock", roles=DIRECTOR)
 async def stock_settings(c: Ctx):
-    v = c.body.get("allow_negative")
-    if not isinstance(v, bool):
+    """Настройки склада (директор): «минус по складу» и горизонт резерва (null — все открытые заказы, 1–60 дней)."""
+    b = c.body
+    if not ({"allow_negative", "reserve_days"} & set(b)):
         raise ApiError(422, "validation", "Неверное значение настройки")
+    if "allow_negative" in b and not isinstance(b["allow_negative"], bool):
+        raise ApiError(422, "validation", "Неверное значение настройки")
+    rd = b.get("reserve_days")
+    if "reserve_days" in b and rd is not None and (isinstance(rd, bool) or not isinstance(rd, int) or not 1 <= rd <= 60):
+        raise ApiError(422, "validation", "Резерв — от 1 до 60 дней или все заказы", {"reserve_days": "От 1 до 60 дней"})
     await deny_in_demo(c, "менять настройки склада")
-    await repo.set_allow_negative(c.s, c.tid, v)
-    return {"allow_negative": v}
+    if "allow_negative" in b:
+        await repo.set_allow_negative(c.s, c.tid, b["allow_negative"])
+    if "reserve_days" in b:
+        await repo.set_reserve_days(c.s, c.tid, rd)
+    return {"allow_negative": await repo.allow_negative(c.s, c.tid), "reserve_days": await repo.reserve_days(c.s, c.tid)}
 
 
 @route("POST", "/api/stock/{id}/writeoff", roles=ANY)

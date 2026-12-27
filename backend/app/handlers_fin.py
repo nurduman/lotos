@@ -467,11 +467,11 @@ async def fin_export(c: Ctx):
 
 
 # ---------------- закуп при приходе на склад ----------------
-async def stock_purchase_total(c: Ctx, reason: str, positions: int, amount: int | None, account: str = "Наличные", doc_id=None):
+async def stock_purchase_total(c: Ctx, reason: str, positions: int, amount: int | None, account: str = "Наличные", doc_id=None, day=None):
     """Итог накладной — один расход «Закуп цветов» со ссылкой на накладную (без суммы расход не создаётся).
     Сумма уже проверена и посчитана в целых тенге в обработчике накладной."""
     if amount:
-        await repo_fin.add_entry(c.s, c.tid, c.user, kind="expense", category="Закуп цветов", amount=amount, day=c.today.isoformat(),
+        await repo_fin.add_entry(c.s, c.tid, c.user, kind="expense", category="Закуп цветов", amount=amount, day=(day or c.today).isoformat(),
                                  account=account, note=f"{reason}: {positions} поз."[:300], source="stock", ref_id=doc_id)
 
 

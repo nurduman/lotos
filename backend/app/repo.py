@@ -1,4 +1,5 @@
 """SQL-запросы. Все функции получают Session, уже привязанную к студии (RLS)."""
+import os
 from .domain.rules import FLORIST_FIELDS, OPEN_STATUSES
 
 _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # константа из кода, не ввод пользователя
@@ -322,8 +323,11 @@ async def all_dates(s):
 STOCK_COLS = "id, name, unit, kind, qty, min_qty, price, (qty <= min_qty) AS low, branch_id, aliases, last_cost"
 
 # Резерв: сколько каждой позиции обещано в открытые заказы (Новый, Сборка), цветы которых ещё не списаны со склада
+_TZ_H = int(os.environ.get("TZ_OFFSET_HOURS", "5"))  # как Settings.tz_offset_hours: Казахстан, UTC+5
+_LOCAL_TODAY = f"(now() AT TIME ZONE 'UTC' + interval '{_TZ_H} hours')::date"
 RESERVE_SQL = ("SELECT (l->>'item_id')::uuid AS item_id, sum((l->>'qty')::numeric)::int AS qty FROM orders o, jsonb_array_elements(o.lines) l "
-               "WHERE o.status IN ('new', 'assembling') AND NOT o.stock_done AND l->>'item_id' IS NOT NULL GROUP BY 1")
+               "WHERE o.status IN ('new', 'assembling') AND NOT o.stock_done AND l->>'item_id' IS NOT NULL "
+               f"AND o.due_date <= coalesce((SELECT {_LOCAL_TODAY} + t.reserve_days FROM tenants t WHERE t.id = o.tenant_id), 'infinity'::date) GROUP BY 1")
 
 
 SVC_COLS = "id, name, price, active"
@@ -362,23 +366,63 @@ async def allow_negative(s, tid) -> bool:
     return bool(row and row["v"])
 
 
+async def reserve_days(s, tid):
+    row = await s.one("SELECT reserve_days AS v FROM tenants WHERE id = CAST(:t AS uuid)", {"t": tid})
+    return row["v"] if row else None
+
+
+async def set_reserve_days(s, tid, v):
+    await s.run("UPDATE tenants SET reserve_days = CAST(:v AS text)::int WHERE id = CAST(:t AS uuid)", {"t": tid, "v": v})
+
+
+async def stock_doc(s, did, lock=False):
+    return await s.one("SELECT id, kind, number, supplier, reason, total, account, branch_id, cancelled_at FROM stock_docs WHERE id = CAST(:i AS uuid)"
+                       + (" FOR UPDATE" if lock else ""), {"i": did})
+
+
+async def doc_moves(s, did):
+    """Строки документа: что пришло по каждой позиции (сумма движений документа, отмена уже учтена)."""
+    return await s.fetch("SELECT m.item_id, sum(m.delta)::int AS qty, i.name, i.unit FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id "
+                         "WHERE m.doc_id = CAST(:d AS uuid) GROUP BY m.item_id, i.name, i.unit ORDER BY m.item_id", {"d": did})
+
+
+async def cancel_stock_doc(s, did, user, reason):
+    await s.run("UPDATE stock_docs SET cancelled_at = now(), cancelled_by = :n, cancel_reason = :r WHERE id = CAST(:i AS uuid)",
+                {"i": did, "n": user["name"][:80], "r": reason})
+
+
+async def losses(s, start, end, branch=None):
+    """Потери за период (PRD-2): списания не по заказам и не отмены накладных. Сумма — по закупочной цене в момент списания;
+    у старых списаний без неё — по текущей последней закупочной цене позиции (estimated)."""
+    return await s.fetch(
+        "SELECT coalesce(nullif(d.reason, ''), nullif(m.reason, ''), 'Без причины') AS reason, i.id AS item_id, i.name, i.unit, "
+        "  -sum(m.delta)::int AS qty, -sum(m.delta * coalesce(m.unit_cost, i.last_cost))::bigint AS amount, bool_or(m.unit_cost IS NULL) AS estimated "
+        "FROM stock_moves m JOIN stock_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id "
+        "LEFT JOIN stock_docs d ON d.tenant_id = m.tenant_id AND d.id = m.doc_id "
+        "WHERE m.kind = 'writeoff' AND m.order_id IS NULL AND (m.doc_id IS NULL OR d.kind = 'writeoff') "
+        f"AND (m.at AT TIME ZONE 'UTC' + interval '{_TZ_H} hours')::date BETWEEN CAST(:a AS text)::date AND CAST(:b AS text)::date "
+        "AND (CAST(:br AS text) IS NULL OR i.branch_id = CAST(:br AS text)::uuid) "
+        "GROUP BY 1, i.id, i.name, i.unit ORDER BY amount DESC, qty DESC", {"a": start, "b": end, "br": branch})
+
+
 async def set_allow_negative(s, tid, v: bool):
     await s.run("UPDATE tenants SET allow_negative_stock = CAST(:v AS text)::boolean WHERE id = CAST(:t AS uuid)", {"t": tid, "v": "true" if v else "false"})
 
 
-async def add_stock_doc(s, tid, user, *, kind, lines, number="", supplier="", reason="", note="", total=0, doc_total=None, account="", branch=None, idem=None):
+async def add_stock_doc(s, tid, user, *, kind, lines, number="", supplier="", reason="", note="", total=0, doc_total=None, account="", branch=None, idem=None,
+                        doc_date=None):
     """Шапка накладной или акта. None — документ с этим ключом повтора уже проведён (второй клик, повтор запроса)."""
     return await s.one(
-        "INSERT INTO stock_docs (tenant_id, kind, number, supplier, reason, note, lines, total, doc_total, account, branch_id, idem, actor_id, actor_name) "
+        "INSERT INTO stock_docs (tenant_id, kind, number, supplier, reason, note, lines, total, doc_total, account, branch_id, idem, actor_id, actor_name, doc_date) "
         "VALUES (CAST(:t AS uuid), :k, :num, :sup, :r, :n, CAST(:l AS text)::int, CAST(:tot AS text)::bigint, CAST(:dt AS text)::bigint, :acc, "
-        "CAST(:b AS text)::uuid, CAST(:idem AS text), CAST(:a AS uuid), :an) "
+        "CAST(:b AS text)::uuid, CAST(:idem AS text), CAST(:a AS uuid), :an, CAST(:dd AS text)::date) "
         "ON CONFLICT (tenant_id, idem) WHERE idem IS NOT NULL DO NOTHING RETURNING id",
         {"t": tid, "k": kind, "num": number, "sup": supplier, "r": reason, "n": note, "l": lines, "tot": total, "dt": doc_total, "acc": account,
-         "b": branch, "idem": idem, "a": user["id"], "an": user["name"]})
+         "b": branch, "idem": idem, "a": user["id"], "an": user["name"], "dd": doc_date})
 
 
 async def stock_docs(s, limit=50, branch=None):
-    return await s.fetch("SELECT id, kind, number, supplier, reason, note, lines, total, doc_total, account, actor_name, at FROM stock_docs "
+    return await s.fetch("SELECT id, kind, number, supplier, reason, note, lines, total, doc_total, account, actor_name, at, doc_date, cancelled_at, cancelled_by, cancel_reason FROM stock_docs "
                          "WHERE (CAST(:b AS text) IS NULL OR branch_id = CAST(:b AS text)::uuid) ORDER BY at DESC LIMIT CAST(:l AS text)::int",
                          {"l": limit, "b": branch})
 
