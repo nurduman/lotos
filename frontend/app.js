@@ -9,7 +9,7 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* приватный режим */ } },
 };
-const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'writeoff', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
+const MANAGER_PAGES = ['board', 'new', 'order', 'clients', 'client', 'recipient', 'stock', 'receive', 'writeoff', 'losses', 'cash', 'notify', 'log', 'team', 'more'];  // + roles; директору ещё channels (allowedPages)
 const FLORIST_PAGES = ['assembly', 'work', 'stock', 'writeoff', 'more'];
 const FIN_PAGES = ['fin', 'money', 'payroll', 'fixed', 'taxes', 'reports'];
 const DIRECTOR_PAGES = [...FIN_PAGES, ...MANAGER_PAGES, 'branches'];
@@ -1765,30 +1765,53 @@ const WRITEOFF = ['Увяли', 'Сломаны при сборке', 'Брак 
 const KINDS = [['flower', 'Цветы и зелень', 'из их цен считается цена букета'], ['material', 'Материалы', 'упаковка, ленты, коробки — списываются, в цену букета не входят']];
 const kindSelect = (id, v = 'flower') => `<div class="seg" role="radiogroup" aria-label="Тип позиции">${KINDS.map(([k, t]) => `<label class="seg-o"><input type="radio" name="${id}" value="${k}" ${v === k ? 'checked' : ''}> ${k === 'flower' ? 'Цветы' : 'Материалы'}</label>`).join('')}</div>`;
 pages.stock = async (_, my) => {
-  const isM = isMgr(), isD = S.user.role === 'director'; let items = [], neg = false;
-  view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', (isM ? '<a class="btn pri" href="#receive">Приход по накладной</a>' : '') + '<a class="btn" href="#writeoff">Акт списания</a>' + (isM ? '<button class="btn" id="addItem">+ Позиция</button>' : ''))
+  const isM = isMgr(), isD = S.user.role === 'director'; let items = [], neg = false, resDays = null;
+  view().innerHTML = pageHead('Склад', 'Остатки цветов и материалов', (isM ? '<a class="btn pri" href="#receive">Приход по накладной</a>' : '') + '<a class="btn" href="#writeoff">Акт списания</a>' + (isM ? '<a class="btn" href="#losses">Потери</a><button class="btn" id="addItem">+ Позиция</button>' : ''))
     + `<div id="list">${skeleton(4)}</div>${isM ? '<details style="margin-top:16px" id="docsBox"><summary class="muted">Накладные и акты списания</summary><div id="docs" style="margin-top:10px"></div></details>' : ''}
     <details style="margin-top:12px" id="movesBox"><summary class="muted">История движений</summary><div id="moves" style="margin-top:10px"></div></details>
-    ${isD ? '<div class="card neg-set"><label class="chk"><input type="checkbox" id="negOk"> <span><b>Разрешить минус по складу</b><span class="muted small">Если цветы продали раньше, чем провели накладную: сборка спишет всё, остаток уйдёт в минус (виден красным), накладная его погасит. По умолчанию выключено.</span></span></label></div>' : ''}`;
+    ${isD ? `<div class="card neg-set"><label class="chk"><input type="checkbox" id="negOk"> <span><b>Разрешить минус по складу</b><span class="muted small">Если цветы продали раньше, чем провели накладную: сборка спишет всё, остаток уйдёт в минус (виден красным), накладная его погасит. По умолчанию выключено.</span></span></label>
+      <div class="fld res-set"><label for="resDays"><b>Резерв под заказы</b></label><select id="resDays"><option value="">Все открытые заказы</option>${[3, 7, 14, 30].map(n => `<option value="${n}">Заказы на ${n} ${plural(n, 'день', 'дня', 'дней')} вперёд</option>`).join('')}</select>
+        <div class="hint">Что считается «в резерве» и вычитается из «свободно». Заказы на дальние даты можно не резервировать: цветы к ним ещё привезут.</div></div></div>` : ''}`;
   const draw = () => {
     const low = items.filter(i => i.low).length, minus = items.filter(i => i.qty < 0).length;
     if ($('#negOk')) $('#negOk').checked = neg;
+    if ($('#resDays')) $('#resDays').value = resDays ?? '';
     $('#list').innerHTML = items.length ? `${minus ? `<div class="alert bad"><b>В минусе: ${minus}</b>Цветы продали раньше накладной — проведите приход, чтобы погасить минус.</div>` : ''}${low ? `<div class="alert warn"><b>Заканчивается: ${low}</b>Позиции ниже минимального остатка отмечены красным.</div>` : ''}${KINDS.map(([k, title, note]) => { const g = items.filter(i => (i.kind || 'flower') === k); return g.length ? `<h2 class="stock-h">${title} <span class="muted small">${note}</span></h2><div class="card st-list" style="padding:4px 18px">${g.map(i => `<div class="list-row"><div class="grow"><b>${esc(i.name)}</b> ${i.low ? '<span class="badge b-alert">Мало</span>' : ''}<div class="bar ${i.low ? 'low' : ''}"><i style="width:${Math.min(100, Math.round(i.qty / Math.max(i.min_qty * 2, i.qty, 1) * 100))}%"></i></div>${i.aliases ? `<div class="muted small">также: ${esc(i.aliases)}</div>` : ''}<div class="muted small">минимум ${i.min_qty} ${esc(i.unit)}${isM ? ` · ${i.price ? `цена ${money(i.price)} за ${esc(i.unit)}` : 'цена не указана'}${i.last_cost ? ` · закупка ${money(i.last_cost)}` : ''}` : ''}</div></div>
       <div class="st-qty"><b class="${i.qty < 0 ? 'neg' : ''}">${i.qty}</b> <span class="muted">${esc(i.unit)}</span>${i.reserved ? `<span class="st-res">в резерве ${i.reserved} · <b class="${i.free < 0 ? 'neg' : ''}">свободно ${i.free}</b></span>` : ''}</div><div class="row">${isM ? `<button class="btn sm" data-price="${i.id}">Цена и тип</button><button class="btn sm" data-recv="${i.id}">Приход</button>` : ''}<button class="btn sm" data-off="${i.id}">Списать</button></div></div>`).join('')}</div>` : ''; }).join('')}`
       : '<div class="card empty"><b>Склад пуст</b>Добавьте первую позицию.</div>';
   };
-  const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; neg = !!r.allow_negative; draw(); };
+  const load = async () => { const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return; items = r.items; neg = !!r.allow_negative; resDays = r.reserve_days ?? null; draw(); };
   $('#negOk')?.addEventListener('change', async e => {
     const v = e.target.checked;
     try { await api('PATCH', '/settings/stock', { allow_negative: v }); neg = v; toast(v ? 'Минус по складу разрешён' : 'Минус по складу выключен', 'good'); }
     catch (err) { e.target.checked = !v; toast(errMsg(err), 'bad'); }
   });
+  $('#resDays')?.addEventListener('change', async e => {
+    const v = e.target.value ? +e.target.value : null;
+    try { const x = await api('PATCH', '/settings/stock', { reserve_days: v }); resDays = x.reserve_days; toast(v ? `Резерв: заказы на ${v} ${plural(v, 'день', 'дня', 'дней')} вперёд` : 'Резерв: все открытые заказы', 'good'); await load(); }
+    catch (err) { e.target.value = resDays ?? ''; toast(errMsg(err), 'bad'); }
+  });
   const loadDocs = async () => {
     const r = await api('GET', '/stock/docs' + brQ('?'));
-    $('#docs').innerHTML = r.docs.length ? `<div class="card" style="padding:4px 18px">${r.docs.map(d => `<div class="list-row"><div class="grow"><b>${d.kind === 'receipt' ? `Накладная${d.number ? ' №' + esc(d.number) : ''}${d.supplier ? ' · ' + esc(d.supplier) : ''}` : `Акт списания · ${esc(d.reason)}`}</b>
-      <div class="muted small">${d.lines} ${plural(d.lines, 'позиция', 'позиции', 'позиций')} · ${esc(d.actor_name)}${d.account ? ' · ' + esc(d.account) : ''}${d.note ? ' · ' + esc(d.note) : ''}</div></div>
-      <div style="text-align:right">${d.total ? `<b>${money(d.total)}</b>${d.kind === 'writeoff' ? '<div class="muted small">потери по закупке</div>' : ''}` : '<span class="muted small">без цен</span>'}${d.doc_total != null && d.doc_total !== d.total && d.total ? `<div class="small neg">по документу ${money(d.doc_total)}</div>` : ''}<div class="muted small">${fmtWhen(d.at)}</div></div></div>`).join('')}</div>` : '<p class="muted">Документов пока нет</p>';
+    $('#docs').innerHTML = r.docs.length ? `<div class="card" style="padding:4px 18px">${r.docs.map(d => `<div class="list-row"><div class="grow"><b>${d.kind === 'receipt' ? `Накладная${d.number ? ' №' + esc(d.number) : ''}${d.supplier ? ' · ' + esc(d.supplier) : ''}` : `Акт списания · ${esc(d.reason)}`}</b>${d.cancelled_at ? ' <span class="badge b-cancelled">Отменена</span>' : ''}
+      ${d.cancelled_at ? `<div class="small neg">Отменил(а) ${esc(d.cancelled_by)} ${fmtWhen(d.cancelled_at)}: ${esc(d.cancel_reason)}</div>` : ''}
+      <div class="muted small">${d.doc_date ? `от ${fmtDay(d.doc_date)} · ` : ''}${d.lines} ${plural(d.lines, 'позиция', 'позиции', 'позиций')} · ${esc(d.actor_name)}${d.account ? ' · ' + esc(d.account) : ''}${d.note ? ' · ' + esc(d.note) : ''}</div></div>
+      <div style="text-align:right">${d.total ? `<b>${money(d.total)}</b>${d.kind === 'writeoff' ? '<div class="muted small">потери по закупке</div>' : ''}` : '<span class="muted small">без цен</span>'}${d.doc_total != null && d.doc_total !== d.total && d.total ? `<div class="small neg">по документу ${money(d.doc_total)}</div>` : ''}<div class="muted small">${fmtWhen(d.at)}</div>${isD && d.kind === 'receipt' && !d.cancelled_at ? `<button class="linkbtn small" data-dcancel="${d.id}">Отменить</button>` : ''}</div></div>`).join('')}</div>` : '<p class="muted">Документов пока нет</p>';
+    docs = r.docs;
   };
+  let docs = [];
+  $('#docs')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-dcancel]'); if (!b) return; const d = docs.find(x => x.id === b.dataset.dcancel);
+    modal({ title: `Отменить накладную${d.number ? ' №' + d.number : ''}?`, body: `<p class="small">Всё, что пришло по накладной, уйдёт со склада, расход «Закуп цветов»${d.total ? ` на ${money(d.total)}` : ''} удалится из финансов. Цены позиций не изменятся.</p>
+        <p class="muted small">Отменить можно, только пока цветы из накладной не проданы и не списаны.</p>
+        <div class="fld"><label for="dc-r">Причина <span class="req">*</span></label><input id="dc-r" type="text" maxlength="200" placeholder="Например: провели дважды"></div><div class="errtxt" id="merr" role="alert"></div>`,
+      actions: [{ label: 'Не отменять' }, { label: 'Отменить накладную', cls: 'danger', stay: true, onClick: async close => {
+        const reason = $('#dc-r').value.trim(); if (!reason) { $('#merr').textContent = 'Напишите причину'; $('#dc-r').focus(); return false; }
+        try { await api('POST', `/stock/docs/${d.id}/cancel`, { reason }); close(); toast('Накладная отменена', 'good'); await load(); await loadDocs(); }
+        catch (x) { $('#merr').textContent = errMsg(x); return false; }
+      } }] });
+    setTimeout(() => $('#dc-r')?.focus(), 50);
+  });
   if ($('#docsBox')) $('#docsBox').ontoggle = e => { if (e.target.open) loadDocs().catch(x => toast(errMsg(x), 'bad')); };
   const op = (kind, item) => modal({
     title: `${kind === 'off' ? 'Списание' : 'Приход'}: ${item.name}`,
@@ -1820,6 +1843,7 @@ pages.receive = async (_, my) => {
   const dirty = () => Object.values(qty).some(v => v > 0) || extra.some(x => x.name || x.qty);
   view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Приход по накладной', 'Пришло, закупка и продажа — в одной строке. Итог посчитается сам')}
     <div class="card rcv-head"><div class="rcv-hgrid"><div class="fld"><label for="rc-num">№ накладной</label><input id="rc-num" type="text" maxlength="40" placeholder="17"></div>
+      <div class="fld" data-fld="doc_date"><label for="rc-date">Дата накладной</label><input id="rc-date" type="date" value="${S.today}" max="${S.today}" min="${addDays(S.today, -60)}"><div class="hint">Этой датой запишется расход</div></div>
       <div class="fld"><label for="rc-why">Поставщик</label><input id="rc-why" type="text" maxlength="80" placeholder="Голландия"></div>
       <div class="fld"><label for="rc-acc">Оплата</label><select id="rc-acc">${ACCOUNTS.map(a => `<option>${a}</option>`).join('')}</select></div>
       <div class="fld"><label for="rc-cost">Сумма по документу, ₸</label><input id="rc-cost" type="number" min="0" step="1" inputmode="numeric" placeholder="необязательно"><div class="hint">Сверим с итогом по строкам</div></div></div>
@@ -1891,7 +1915,7 @@ pages.receive = async (_, my) => {
     busy(b, true, 'Проводим…');
     try {
       const res = await api('POST', '/stock/receive-batch', { branch_id: S.branch || undefined, idem, rows, new: fresh.map(x => ({ ...x, name: x.name.trim(), cost: x.cost || null })),
-        number: $('#rc-num').value.trim(), supplier: $('#rc-why').value.trim(), account: $('#rc-acc').value, doc_total: $('#rc-cost').value.trim() || null, doc_ok: !!sums.diff }, { timeout: 20000 });
+        number: $('#rc-num').value.trim(), doc_date: $('#rc-date').value || null, supplier: $('#rc-why').value.trim(), account: $('#rc-acc').value, doc_total: $('#rc-cost').value.trim() || null, doc_ok: !!sums.diff }, { timeout: 20000 });
       toast(res.duplicate ? 'Эта накладная уже проведена' : `Приход проведён: ${res.received} ${plural(res.received, 'позиция', 'позиции', 'позиций')}${res.total ? ` на ${money(res.total)}` : ''}`, 'good');
       for (const k in qty) delete qty[k]; extra = []; go('stock');
     } catch (e) {
@@ -1908,6 +1932,21 @@ pages.receive = async (_, my) => {
 
 /* Акт списания (PRD-2): несколько позиций одним документом, одна причина. Всё или ничего: строка больше остатка — подсветка,
    ничего не списано. Доступен всем ролям, как и разовое списание. */
+/* Отчёт «Потери» (PRD-2): списания актами за месяц — по причинам и позициям, по закупочной цене. Списания в заказах и отмены накладных — не потери. */
+S.lossMonth = null;
+pages.losses = async (_, my) => {
+  const m = S.lossMonth || (S.today || '').slice(0, 7);
+  const r = await api('GET', `/stock/losses?month=${m}` + brQ('&')); if (stale(my)) return;
+  const label = new Date(m + '-01T00:00:00Z').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Потери', 'Что списали актами: увяло, сломалось, брак. Сумма — по закупочной цене')}
+    ${monthNav(label[0].toUpperCase() + label.slice(1), d => { const [y, mm] = m.split('-').map(Number); const x = new Date(Date.UTC(y, mm - 1 + d, 1)); S.lossMonth = x.toISOString().slice(0, 7); pages.losses(_, my); })}
+    ${r.groups.length ? `<div class="kpis">${kpi('Потери за месяц', money(r.total), r.estimated ? 'часть — по текущей закупочной цене' : '')}${r.groups.slice(0, 3).map(g => kpi(esc(g.reason), money(g.amount), `${g.lines} ${plural(g.lines, 'позиция', 'позиции', 'позиций')}`)).join('')}</div>
+      ${r.groups.map(g => `<div class="card loss-g"><div class="row between"><h2 style="margin:0">${esc(g.reason)}</h2><b>${money(g.amount)}</b></div>
+        <ul class="lines-list">${g.items.map(i => `<li><span>${esc(i.name)} — ${i.qty} ${esc(i.unit)}</span><span class="muted">${i.amount ? money(i.amount) : 'без закупочной цены'}${i.estimated ? ' *' : ''}</span></li>`).join('')}</ul></div>`).join('')}
+      ${r.estimated ? '<p class="muted small">* Списание без закупочной цены в момент списания — посчитано по последней закупочной цене позиции.</p>' : ''}
+      ${r.groups.some(g => g.items.some(i => !i.amount)) ? '<p class="muted small">У части позиций нет закупочной цены — их потери в деньгах не посчитаны. Укажите закупку в накладной.</p>' : ''}`
+    : '<div class="card empty"><b>Потерь за месяц нет</b>Когда что-то спишут актом списания, здесь появятся суммы по причинам.</div>'}`;
+};
 pages.writeoff = async (_, my) => {
   const r = await api('GET', '/stock' + brQ('?')); if (stale(my)) return;
   const items = r.items, neg = !!r.allow_negative, idem = newId(), qty = {}; let q = '';

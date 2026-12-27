@@ -96,6 +96,12 @@ async def get_entry(s, eid):
     return await s.one(f"SELECT {ENTRY_COLS} FROM fin_entries e WHERE e.id = CAST(:i AS uuid)", {"i": eid})
 
 
+async def delete_stock_expense(s, doc_id) -> int:
+    """Расход «Закуп» отменённой накладной. Возвращает удалённую сумму."""
+    row = await s.one("DELETE FROM fin_entries WHERE source = 'stock' AND ref_id = CAST(:d AS uuid) RETURNING amount", {"d": doc_id})
+    return row["amount"] if row else 0
+
+
 async def delete_entry(s, eid):
     await s.run("DELETE FROM fin_entries WHERE id = CAST(:i AS uuid)", {"i": eid})
 
