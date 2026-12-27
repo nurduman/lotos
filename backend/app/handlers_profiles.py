@@ -9,6 +9,7 @@ from .errors import ApiError
 from .handlers import MANAGER, Ctx, order_view, route, uuid_ok
 
 UPCOMING_DAYS = 14
+ANNIV_AHEAD = 2  # «год назад заказывал(а)» — за 2 дня (PRD-4)
 
 
 async def _client(c: Ctx, cid: str) -> dict:
@@ -70,7 +71,22 @@ async def client_date_delete(c: Ctx):
 async def reminders(c: Ctx):
     """«Скоро праздники»: даты заказчиков в ближайшие две недели, кроме тех, по которым уже связались в этом году."""
     items = rules.upcoming_dates(await repo.all_dates(c.s), c.today, UPCOMING_DAYS)
-    return {"items": items[:50], "days": UPCOMING_DAYS}
+    anniv = [{"id": a["id"], "number": a["number"], "client_id": a["client_id"], "client_name": a["client_now"] or a["client_name"],
+              "client_phone": a["client_phone"], "recipient_name": a["recipient_name"], "items": a["items"],
+              "lines": [x.get("name") for x in a["lines"] or []][:6], "was": a["due_date"], "next": a["ad"], "days_left": a["days_left"]}
+             for a in await repo.anniversaries(c.s, c.today, ANNIV_AHEAD)]
+    anniv.sort(key=lambda a: (a["days_left"], a["client_name"]))
+    return {"items": items[:50], "days": UPCOMING_DAYS, "anniv": anniv, "anniv_days": ANNIV_AHEAD}
+
+
+@route("POST", "/api/reminders/anniv/{oid}/hide", roles=MANAGER)
+async def anniversary_hide(c: Ctx):
+    """«Скрыть» напоминание «год назад заказывал(а)» — больше по этому заказу не напомним."""
+    o = await repo.get_order(c.s, uuid_ok(c.params["oid"]))
+    if not o or o["status"] != "done":
+        raise ApiError(404, "not_found", "Заказ не найден")
+    await repo.hide_anniversary(c.s, c.tid, o["id"], c.user)
+    return {"ok": True}
 
 
 @route("POST", "/api/reminders/{did}/done", roles=MANAGER)

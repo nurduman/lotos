@@ -789,6 +789,46 @@ async def order_status(c: Ctx):
     return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
 
 
+REOPEN_TO = ("ready", "delivery")
+
+
+@route("POST", "/api/orders/{id}/reopen", roles=DIRECTOR)
+async def order_reopen(c: Ctx):
+    """Возврат из «Выполнен» (PRD-5) — только директор, с причиной. Одна транзакция: статус, откат начисленных бонусов
+    (не больше, чем осталось у клиента — баланс в минус не уходит), красная метка в истории. Оплаты, касса и склад не меняются.
+    Повторное «Выполнен» снова проверяет оплату и доначисляет бонусы так, что за заказ они начислены ровно один раз."""
+    o = await _load(c, c.params["id"], lock=True)
+    if o["status"] != "done":
+        raise ApiError(409, "bad_transition", "Вернуть можно только выполненный заказ")
+    to = c.body.get("status")
+    reason = " ".join(str(c.body.get("reason") or "").split())
+    errors = {}
+    if to not in REOPEN_TO:
+        errors["status"] = "Выберите «Собран» или «Доставка»"
+    if not reason:
+        errors["reason"] = "Напишите причину"
+    elif len(reason) > 300:
+        errors["reason"] = "Максимум 300 символов"
+    if errors:
+        raise ApiError(422, "validation", "Проверьте поля", errors)
+    note = ""
+    accrued = o["bonus_accrued"] or 0
+    if accrued and o["client_id"]:
+        bal = await repo.bonus_balance(c.s, o["client_id"], lock=True)
+        take = min(accrued, max(bal, 0))
+        if take:
+            await repo.add_bonus(c.s, c.tid, c.user, o["client_id"], -take, "revoke", f"Заказ №{o['number']} возвращён из выполненных", o["id"])
+            note += f". Бонусы клиента: −{take}"
+        if take < accrued:
+            note += f". Клиент уже потратил {accrued - take} бонусов из начисленных — их не списали"
+        await repo.set_order(c.s, o["id"], status=to, reopened=o["reopened"] + 1, bonus_accrued=accrued - take)
+    else:
+        await repo.set_order(c.s, o["id"], status=to, reopened=o["reopened"] + 1)
+    await repo.add_event(c.s, c.tid, o["id"], c.user, "reopen",
+                         f"Возвращён из выполненных: {rules.STATUS_RU['done']} → {rules.STATUS_RU[to]}. Причина: {reason}{note}")
+    return {"order": order_view(await repo.get_order(c.s, o["id"]), "manager")}
+
+
 def _message(c: Ctx) -> str:
     text = str(c.body.get("text") or "").strip()
     if not text:
@@ -819,13 +859,61 @@ async def order_answer(c: Ctx):
 
 @route("GET", "/api/events", roles=MANAGER)
 async def events_all(c: Ctx):
-    return {"events": await repo.recent_events(c.s, 100)}
+    kind = c.query.get("kind")
+    if kind not in (None, "", "reopen"):
+        raise ApiError(422, "validation", "Неизвестный фильтр журнала")
+    return {"events": await repo.recent_events(c.s, 100, kind or None)}
 
 
 # ---------------- клиенты ----------------
 @route("GET", "/api/clients", roles=MANAGER)
 async def clients_list(c: Ctx):
+    f = _client_filter(c)
+    if f:
+        return {"clients": await repo.filter_clients(c.s, f), "filter": {k: f[k] for k in ("from", "to", "sum_min", "sum_max", "orders_min", "idle_days", "flower", "sort")}}
     return {"clients": await repo.list_clients(c.s, (c.query.get("q") or "").strip()[:100] or None)}
+
+
+_FILTER_KEYS = ("sum_min", "sum_max", "orders_min", "idle_days", "from", "to", "flower")
+
+
+def _client_filter(c: Ctx) -> dict | None:
+    """Фильтр клиентов (PRD-4). Нет ни одного параметра — обычный список. Ошибки — по полям."""
+    q = c.query
+    if not any((q.get(k) or "").strip() for k in _FILTER_KEYS):
+        return None
+    errors = {}
+
+    def num(k, lo, hi):
+        v = (q.get(k) or "").strip().replace(" ", "")
+        if not v:
+            return None
+        if not v.isdigit() or not lo <= int(v) <= hi:
+            errors[k] = f"Целое число от {lo} до {hi:,}".replace(",", " ")
+            return None
+        return int(v)
+
+    def day(k, default):
+        v = (q.get(k) or "").strip()
+        if not v:
+            return default
+        try:
+            return date.fromisoformat(v)
+        except ValueError:
+            errors[k] = "Дата в формате ГГГГ-ММ-ДД"
+            return default
+
+    f = {"sum_min": num("sum_min", 0, 10**9) or 0, "sum_max": num("sum_max", 0, 10**9), "orders_min": num("orders_min", 0, 10000) or 0,
+         "idle_days": num("idle_days", 1, 3650), "from": day("from", c.today.replace(month=1, day=1)), "to": day("to", c.today),
+         "flower": " ".join((q.get("flower") or "").split())[:40] or None, "sort": "last" if q.get("sort") == "last" else "sum", "today": str(c.today)}
+    if not errors and f["from"] > f["to"]:
+        errors["from"] = "Начало периода позже конца"
+    if not errors and f["sum_max"] is not None and f["sum_max"] < f["sum_min"]:
+        errors["sum_max"] = "«До» меньше, чем «от»"
+    if errors:
+        raise ApiError(422, "validation", "Проверьте фильтр", errors)
+    f["from"], f["to"] = str(f["from"]), str(f["to"])
+    return f
 
 
 @route("GET", "/api/clients/{id}", roles=MANAGER)

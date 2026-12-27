@@ -5,7 +5,7 @@ _FLORIST_SQL = ", ".join(f"'{f}'" for f in sorted(FLORIST_FIELDS))  # конст
 
 ORDER_COLS = """o.id, o.number, o.client_id, o.name, o.phone, o.addr, o.due_date,
   to_char(o.due_time, 'HH24:MI') AS due_time, o.items, o.pack, o.pack_price, o.svc, o.services, o.card, o.comment, o.channel, o.pay, o.price,
-  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id, o.bonus_used, o.bonus_accrued,
+  o.recipient_name, o.recipient_phone, o.delivery, o.paid, o.pay_method, o.lines, o.stock_done, o.addr_parts, o.recipient_id, o.bonus_used, o.bonus_accrued, o.reopened,
   o.status, o.rev, o.sent_rev, o.ack_rev, o.created_at, o.updated_at, o.branch_id,
   (SELECT count(*) FROM order_events e WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id AND e.kind = 'edit')::int AS edits,
   (SELECT count(*) FROM order_events e, jsonb_array_elements(e.changes) ch WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id
@@ -62,11 +62,12 @@ async def order_events(s, oid):
     return await s.fetch("SELECT id, at, actor_name, kind, rev, text, changes FROM order_events WHERE order_id = CAST(:i AS uuid) ORDER BY at, id", {"i": oid})
 
 
-async def recent_events(s, limit=100):
+async def recent_events(s, limit=100, kind=None):
     return await s.fetch(
         "SELECT e.id, e.at, e.actor_name, e.kind, e.text, e.changes, e.order_id, o.number "
-        "FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id ORDER BY e.at DESC, e.id DESC LIMIT CAST(:l AS text)::int",
-        {"l": limit})
+        "FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id "
+        "WHERE CAST(:k AS text) IS NULL OR e.kind = CAST(:k AS text) ORDER BY e.at DESC, e.id DESC LIMIT CAST(:l AS text)::int",
+        {"l": limit, "k": kind})
 
 
 async def add_event(s, tid, oid, user, kind, text="", changes=None, rev=None):
@@ -134,7 +135,7 @@ async def update_order_fields(s, oid, f, client_id):
 async def set_order(s, oid, **cols):
     sets, p = ["updated_at = now()"], {"i": oid}
     for k, v in cols.items():
-        t = "int" if k in ("sent_rev", "ack_rev", "price", "paid", "bonus_used", "bonus_accrued") else "boolean" if k == "stock_done" else "text"
+        t = "int" if k in ("sent_rev", "ack_rev", "price", "paid", "bonus_used", "bonus_accrued", "reopened") else "boolean" if k == "stock_done" else "text"
         sets.append(f"{k} = CAST(:{k} AS text)::{t}")
         p[k] = v
     await s.run(f"UPDATE orders SET {', '.join(sets)} WHERE id = CAST(:i AS uuid)", p)
@@ -153,6 +154,49 @@ async def list_clients(s, q=None):
         "(SELECT max(o.due_date) FROM orders o WHERE o.tenant_id = c.tenant_id AND o.client_id = c.id) AS last_order "
         "FROM clients c WHERE (CAST(:q AS text) IS NULL OR position(lower(CAST(:q AS text)) in lower(c.name)) > 0 OR position(CAST(:q AS text) in c.phone) > 0) "
         "ORDER BY last_order DESC NULLS LAST, c.name LIMIT 300", {"q": q})
+
+
+async def filter_clients(s, f: dict):
+    """Клиенты для тёплой продажи (PRD-4): сумма и число ВЫПОЛНЕННЫХ заказов за период, «не заказывал N дней»,
+    цветок в составе. Один проход по выполненным заказам периода (индекс orders_client_done_idx)."""
+    order = "a_sum DESC, last_order DESC NULLS LAST" if f["sort"] == "sum" else "last_order DESC NULLS LAST, a_sum DESC"
+    return await s.fetch(
+        "WITH a AS (SELECT o.client_id, sum(o.price)::bigint AS a_sum, count(*)::int AS a_cnt FROM orders o "
+        "  WHERE o.status = 'done' AND o.client_id IS NOT NULL AND o.due_date BETWEEN CAST(:f AS text)::date AND CAST(:t AS text)::date "
+        "  AND (CAST(:fl AS text) IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(o.lines) l "
+        "       WHERE position(lower(CAST(:fl AS text)) in lower(l->>'name')) > 0)) GROUP BY o.client_id), "
+        "l AS (SELECT client_id, max(due_date) AS last_order FROM orders WHERE client_id IS NOT NULL AND status <> 'cancelled' GROUP BY client_id) "
+        "SELECT c.id, c.name, c.phone, coalesce(a.a_sum, 0)::bigint AS total, coalesce(a.a_cnt, 0)::int AS orders_count, l.last_order, "
+        "  (SELECT coalesce(sum(delta), 0)::int FROM bonus_moves b WHERE b.client_id = c.id) AS bonus "
+        "FROM clients c LEFT JOIN a ON a.client_id = c.id LEFT JOIN l ON l.client_id = c.id "
+        "WHERE coalesce(a.a_sum, 0) >= CAST(:mn AS text)::bigint AND (CAST(:mx AS text) IS NULL OR coalesce(a.a_sum, 0) <= CAST(:mx AS text)::bigint) "
+        "  AND coalesce(a.a_cnt, 0) >= CAST(:cnt AS text)::int "
+        "  AND (CAST(:idle AS text) IS NULL OR l.last_order IS NULL OR l.last_order <= CAST(:today AS text)::date - CAST(:idle AS text)::int) "
+        "  AND (CAST(:fl AS text) IS NULL OR a.client_id IS NOT NULL) "
+        f"ORDER BY {order}, c.name LIMIT 500",
+        {"f": f["from"], "t": f["to"], "fl": f["flower"], "mn": f["sum_min"], "mx": f["sum_max"], "cnt": f["orders_min"], "idle": f["idle_days"], "today": f["today"]})
+
+
+async def anniversaries(s, today, ahead=2, window=7):
+    """«Год назад заказывал(а)»: выполненный заказ, у которого годовщина в ближайшие ahead дней. Не показываем, если менеджер
+    скрыл напоминание или у клиента уже есть заказ в окне ±window дней от годовщины. На клиента и получателя — один, последний."""
+    return await s.fetch(
+        "WITH c AS (SELECT o.id, o.number, o.client_id, o.name AS client_name, o.phone AS client_phone, o.recipient_name, o.items, o.lines, "
+        "  o.due_date, (o.due_date + interval '1 year')::date AS ad FROM orders o "
+        "  WHERE o.status = 'done' AND o.client_id IS NOT NULL "
+        "  AND o.due_date BETWEEN (CAST(:d AS text)::date - interval '1 year')::date AND (CAST(:d AS text)::date - interval '1 year')::date + CAST(:a AS text)::int "
+        "  AND NOT EXISTS (SELECT 1 FROM anniv_hidden h WHERE h.tenant_id = o.tenant_id AND h.order_id = o.id)) "
+        "SELECT DISTINCT ON (c.client_id, lower(coalesce(c.recipient_name, ''))) c.*, (c.ad - CAST(:d AS text)::date) AS days_left, cl.name AS client_now "
+        "FROM c JOIN clients cl ON cl.id = c.client_id "
+        "WHERE c.ad >= CAST(:d AS text)::date AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.client_id = c.client_id AND x.status <> 'cancelled' "
+        "  AND x.due_date BETWEEN c.ad - CAST(:w AS text)::int AND c.ad + CAST(:w AS text)::int) "
+        "ORDER BY c.client_id, lower(coalesce(c.recipient_name, '')), c.due_date DESC LIMIT 50",
+        {"d": str(today), "a": ahead, "w": window})
+
+
+async def hide_anniversary(s, tid, oid, user):
+    await s.run("INSERT INTO anniv_hidden (tenant_id, order_id, actor_name) VALUES (CAST(:t AS uuid), CAST(:o AS uuid), :n) ON CONFLICT DO NOTHING",
+                {"t": tid, "o": oid, "n": user["name"]})
 
 
 async def get_client(s, cid):
