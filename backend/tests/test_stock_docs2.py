@@ -18,7 +18,7 @@ def test_doc_date_dates_the_expense(server):
     y = (t - timedelta(days=3)).isoformat()
     r = _receive(d, [{"item_id": rose["id"], "qty": 10, "cost": 500}], number="5", doc_date=y)
     assert r.status_code == 200, r.text
-    assert _expenses(d)[0]["day"] == y
+    assert _expenses(d, y[:7])[0]["day"] == y  # месяц накладной: в первые дни месяца это прошлый месяц
     assert d.get("/api/stock/docs").json()["docs"][0]["doc_date"] == y
     # без даты — сегодня; будущее и слишком старое — ошибка у поля
     _receive(d, [{"item_id": rose["id"], "qty": 1, "cost": 500}]).raise_for_status()

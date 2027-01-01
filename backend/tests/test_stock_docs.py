@@ -10,8 +10,9 @@ def _stock(c):
     return {i["name"]: i for i in c.get("/api/stock").json()["items"]}
 
 
-def _expenses(c):
-    return [e for e in c.get("/api/fin/entries", kind="expense").json()["entries"] if e["source"] == "stock"]
+def _expenses(c, month=None):
+    q = {"kind": "expense", **({"month": month} if month else {})}
+    return [e for e in c.get("/api/fin/entries", **q).json()["entries"] if e["source"] == "stock"]
 
 
 def test_receipt_rows_with_cost_and_sale_price(server):
