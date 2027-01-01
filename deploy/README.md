@@ -22,7 +22,7 @@
 
 ## Что нужно от вас
 
-1. **Сервер в РК:** 2 vCPU, 4 ГБ RAM, 50+ ГБ NVMe, Ubuntu 24.04 (PS.KZ, Hoster.kz и др.).
+1. **Сервер в РК:** Ubuntu 24.04. Для старта (до ~10–20 студий) хватит 2 vCPU / 2 ГБ / 40 ГБ (PS.KZ Basic-2) с файлом подкачки и настройками памяти ниже; с запасом — 4 vCPU / 4 ГБ (Basic-3). Тариф можно поднять позже без переноса данных.
 2. **Объектное хранилище S3 в РК** для копий: бакет, ключ доступа и секрет.
 3. **Домен:** A-запись, например `crm.ваш-домен.kz`, указывает на IP сервера.
 4. **Аккаунт мониторинга**, например healthchecks.io (бесплатно):
@@ -36,10 +36,13 @@
 sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git ufw
 sudo usermod -aG docker $USER            # перелогиниться
 sudo ufw allow OpenSSH && sudo ufw allow 80 && sudo ufw allow 443 && sudo ufw enable
+# только для сервера 2 ГБ: файл подкачки 2 ГБ, чтобы сборка и пики не упирались в память
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 git clone https://github.com/nurduman/lotos.git && cd lotos/deploy
 cp .env.example .env
 bash scripts/gen_secrets.sh >> .env       # пароли и ключи; BACKUP_PASSPHRASE сохранить ещё и в менеджере паролей
-nano .env                                  # DOMAIN, DGIS_API_KEY, OFFSITE_*, HEALTHCHECK_URL; удалить пустые строки секретов сверху
+nano .env                                  # DOMAIN, DGIS_API_KEY, OFFSITE_*, HEALTHCHECK_URL; удалить пустые строки секретов сверху; для 2 ГБ — раскомментировать PG_*
 docker compose up -d --build
 docker compose ps                          # все сервисы Up, app — healthy
 docker compose exec backup bash /scripts/backup.sh now   # первая копия и проверка восстановления

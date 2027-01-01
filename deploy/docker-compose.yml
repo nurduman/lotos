@@ -11,10 +11,10 @@ services:
       POSTGRES_USER: crm_owner
       POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?задайте DB_OWNER_PASSWORD в .env}
       TZ: Asia/Almaty
-    # настройки под сервер 2 vCPU / 4 ГБ; база слушает только внутреннюю сеть Docker, наружу не открыта
+    # память — под размер сервера из .env (по умолчанию 4 ГБ); база слушает только внутреннюю сеть Docker, наружу не открыта
     command: >
-      postgres -c shared_buffers=768MB -c effective_cache_size=2GB -c work_mem=8MB
-      -c maintenance_work_mem=128MB -c max_connections=60 -c log_min_duration_statement=1000
+      postgres -c shared_buffers=${PG_SHARED_BUFFERS:-768MB} -c effective_cache_size=${PG_EFFECTIVE_CACHE:-2GB} -c work_mem=8MB
+      -c maintenance_work_mem=${PG_MAINTENANCE_MEM:-128MB} -c max_connections=60 -c log_min_duration_statement=1000
     shm_size: 256mb
     volumes:
       - dbdata:/var/lib/postgresql/data
