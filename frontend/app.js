@@ -47,23 +47,23 @@ const LOGO = `<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" heigh
 /* ---------- форматирование ---------- */
 const TZ = 'Asia/Almaty';
 const fmtPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 11 ? `+${d[0]} ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7, 9)} ${d.slice(9)}` : p || ''; };
-const money = n => `${Number(n || 0).toLocaleString('ru-RU')} ₸`;
-const pts = n => Number(n || 0).toLocaleString('ru-RU'); // бонусы: без знака тенге
+const money = n => `${Number(n || 0).toLocaleString(I18N.locale)} ₸`;
+const pts = n => Number(n || 0).toLocaleString(I18N.locale); // бонусы: без знака тенге
 function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 const plural = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
-const fmtDate = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const fmtDate = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(I18N.locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 function fmtDay(iso, today = S.today) {
   if (!iso) return '';
   if (iso === today) return 'Сегодня';
   if (iso === addDays(today, 1)) return 'Завтра';
   if (iso === addDays(today, -1)) return 'Вчера';
-  return new Date(iso + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return new Date(iso + 'T00:00:00Z').toLocaleDateString(I18N.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 function fmtWhen(ts) {
   const d = new Date(ts);
   if (isNaN(d)) return '';
   const day = d.toLocaleDateString('sv-SE', { timeZone: TZ });
-  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+  const time = d.toLocaleTimeString(I18N.locale, { hour: '2-digit', minute: '2-digit', timeZone: TZ });
   return day === S.today ? time : `${fmtDay(day)}, ${time}`;
 }
 const STATUS = { new: 'Принят', assembling: 'Сборка', ready: 'Собран', delivery: 'Доставка', done: 'Выполнен', cancelled: 'Отменён' };
@@ -217,12 +217,13 @@ function renderShell(active) {
   $('#app').innerHTML = `<button class="skip" id="skip" type="button">Перейти к содержимому</button><div class="shell" data-role="${key}">
     <aside class="side"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}
       <nav class="nav" aria-label="Разделы">${navFor(role).map(link).join('')}</nav>
-      <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span><div class="me-btns"><button id="pw1" aria-label="Сменить пароль" title="Сменить пароль">Пароль</button><button id="logout1">Выйти</button></div></div></aside>
+      <div class="me"><b>${esc(S.user.name)}</b><span>${roleText()} · ${esc(S.tenant.name)}</span>${I18N.picker('lang1', 'lang-side')}<div class="me-btns"><button id="pw1" aria-label="Сменить пароль" title="Сменить пароль">Пароль</button><button id="logout1">Выйти</button></div></div></aside>
     <div><div class="mobbar"><div class="brand">${LOGO}<span>Лотос CRM</span></div>${branchPick()}<span class="mob-me">${roleText()}</span>${canNotify() ? `<a class="mob-bell" href="#notify" data-nav-bell aria-label="Уведомления">${icon('bell')}<span class="count hide" data-count="notify"></span></a>` : ''}</div>
       <main class="main" id="main" tabindex="-1">${S.tenant.is_demo ? '<div class="demo-bar">Демо-версия: данные общие для всех тестировщиков и каждую ночь возвращаются к исходным. Команду и ставки налогов здесь менять нельзя.</div>' : ''}<div id="view"></div></main>
       <nav class="tabbar nav" aria-label="Разделы">${tabsFor(role).map(link).join('')}</nav></div></div>`;
   $('#logout1').onclick = () => logout();
   $('#pw1').onclick = () => pwModal();
+  $('#lang1').onchange = e => I18N.set(e.target.value);
   $$('[data-br-pick]').forEach(x => x.onchange = () => setBranch(x.value));
   $('#skip').onclick = () => $('#main').focus();
   setActive(active);
@@ -878,7 +879,7 @@ pages.login = async () => {
   let mode = 'login';
   const draw = () => {
     $('#app').innerHTML = `<div class="login"><div class="box"><div class="card">
-      <div class="logo-big">${LOGO}</div><h1>Лотос CRM</h1><p class="lead">Заказы, сборка букетов, клиенты, склад и финансы цветочной студии</p>
+      <div class="login-lang">${I18N.picker('lang-login')}</div><div class="logo-big">${LOGO}</div><h1>Лотос CRM</h1><p class="lead">Заказы, сборка букетов, клиенты, склад и финансы цветочной студии</p>
       ${S.cfg?.demo !== false ? `<div class="stack"><p class="small muted" style="text-align:center">Попробовать без регистрации. Данные демо-студии общие для всех тестировщиков.</p>
         <button class="btn pri big" id="d-manager">Войти как менеджер</button><button class="btn big" id="d-florist">Войти как флорист</button><button class="btn big" id="d-director">Войти как директор</button></div><div class="sep">или</div>` : ''}
       <form id="lf" novalidate>${mode === 'login' ? `
@@ -895,6 +896,7 @@ pages.login = async () => {
         <div class="alert bad hide" id="lerr" role="alert" style="margin:12px 0 0"></div></form></div></div></div>`;
     const err = m => { const e = $('#lerr'); e.textContent = m; e.classList.toggle('hide', !m); };
     const finish = res => { setSession(res); go(home(), null, true); };
+    $('#lang-login').onchange = e => I18N.set(e.target.value);
     for (const role of ['manager', 'florist', 'director']) {
       const b = $('#d-' + role); if (!b) continue;
       b.onclick = async () => {
@@ -1353,8 +1355,8 @@ function orderSteps(o, events = []) {
   // у отменённого показываем, до какого шага дошли
   const reached = cancelled ? Math.max(0, ...steps.map(([k], i) => (when[k] ? i : 0))) : steps.findIndex(([k]) => k === o.status);
   const NEXT = { new: 'отправить флористу', assembling: o.unread ? 'флорист должен прочитать заказ' : 'флорист собирает букет', ready: pickup ? 'выдать клиенту' : 'передать в доставку', delivery: 'отметить «Доставлен»' };
-  const day = d => new Date(d).toLocaleDateString('ru-RU', { timeZone: TZ });
-  const t = at => at ? new Date(at).toLocaleString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit', ...(day(at) !== day(Date.now()) ? { day: 'numeric', month: 'short' } : {}) }) : '';
+  const day = d => new Date(d).toLocaleDateString(I18N.locale, { timeZone: TZ });
+  const t = at => at ? new Date(at).toLocaleString(I18N.locale, { timeZone: TZ, hour: '2-digit', minute: '2-digit', ...(day(at) !== day(Date.now()) ? { day: 'numeric', month: 'short' } : {}) }) : '';
   return `<nav class="steps${cancelled ? ' off' : ''}" aria-label="Этапы заказа"><ol>${steps.map(([k, l], i) => {
     const st = i < reached || (i === reached && (o.status === 'done' || cancelled)) ? 'past' : i === reached ? 'now' : 'next';
     return `<li class="${st}" data-step="${k}"${st === 'now' ? ' aria-current="step"' : ''}><span class="dot" aria-hidden="true">${st === 'past' ? '✓' : i + 1}</span><span class="sl">${l}</span><span class="st">${st === 'next' ? '' : esc(t(when[k]))}${k === 'assembling' && st !== 'next' && acked ? `<span class="muted"> · прочитал ${esc(t(acked))}</span>` : ''}</span></li>`;
@@ -2046,7 +2048,7 @@ S.lossMonth = null;
 pages.losses = async (_, my) => {
   const m = S.lossMonth || (S.today || '').slice(0, 7);
   const r = await api('GET', `/stock/losses?month=${m}` + brQ('&')); if (stale(my)) return;
-  const label = new Date(m + '-01T00:00:00Z').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const label = new Date(m + '-01T00:00:00Z').toLocaleDateString(I18N.locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
   view().innerHTML = `<p class="small" style="margin-bottom:8px"><a href="#stock">← Склад</a></p>${pageHead('Потери', 'Что списали актами: увяло, сломалось, брак. Сумма — по закупочной цене')}
     ${monthNav(label[0].toUpperCase() + label.slice(1), d => { const [y, mm] = m.split('-').map(Number); const x = new Date(Date.UTC(y, mm - 1 + d, 1)); S.lossMonth = x.toISOString().slice(0, 7); pages.losses(_, my); })}
     ${r.groups.length ? `<div class="kpis">${kpi('Потери за месяц', money(r.total), r.estimated ? 'часть — по текущей закупочной цене' : '')}${r.groups.slice(0, 3).map(g => kpi(esc(g.reason), money(g.amount), `${g.lines} ${plural(g.lines, 'позиция', 'позиции', 'позиций')}`)).join('')}</div>
@@ -2123,7 +2125,7 @@ function notifHtml(n) {
     <div class="n-tx"><div class="n-h">${head}${n.unread ? '<span class="n-new">новое</span>' : ''}</div>${body}<div class="when">${esc(n.actor || 'Система')} · ${fmtWhen(n.at)}</div></div></li>`;
 }
 function releasesHtml(r) {
-  return r.releases.map((x, i) => `<article class="card rel${x.v === r.latest && r.seen !== r.latest ? ' rel-new' : ''}"><div class="rel-h"><h2>${esc(x.title)}</h2><span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}${i === 0 ? ' · последнее обновление' : ''}</span></div>
+  return r.releases.map((x, i) => `<article class="card rel${x.v === r.latest && r.seen !== r.latest ? ' rel-new' : ''}"><div class="rel-h"><h2>${esc(x.title)}</h2><span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString(I18N.locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}${i === 0 ? ' · последнее обновление' : ''}</span></div>
     <ul>${x.items.map(t => `<li>${esc(t)}</li>`).join('')}</ul></article>`).join('');
 }
 pages.notify = async (_, my) => {
@@ -2236,7 +2238,7 @@ pages.branches = async (_, my) => {
   const month = S.brMonth || S.today.slice(0, 7);
   const [list, sum] = await Promise.all([loadBranches(true), multi() ? api('GET', '/branches/summary?month=' + month) : null]); if (stale(my)) return;
   renderShell('branches');
-  const mName = new Date(month + '-15T12:00:00Z').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const mName = new Date(month + '-15T12:00:00Z').toLocaleDateString(I18N.locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const row = b => `<tr><td><b>${esc(b.name)}</b>${b.addr ? `<div class="muted small">${esc(b.addr)}</div>` : ''}</td><td>${b.orders}</td><td>${money(b.amount)}</td><td>${money(b.received)}</td><td>${b.orders ? money(b.avg) : '—'}</td>
     <td>${b.low_stock ? `<span class="badge b-warn">${b.low_stock}</span>` : '<span class="muted">нет</span>'}</td><td>${b.staff}</td>${ro ? '' : `<td><button class="btn sm" data-edit="${b.id}">Изменить</button></td>`}</tr>`;
   view().innerHTML = pageHead('Точки', 'Магазины студии: у каждой свои заказы, склад и касса') +
@@ -2269,7 +2271,7 @@ const addDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDat
 pages.cash = async (_, my) => {
   const day = S.cashDay && S.cashDay <= S.today ? S.cashDay : S.today;
   const r = await api('GET', '/cash?day=' + day + brQ()); if (stale(my)) return;
-  const time = at => new Date(at).toLocaleTimeString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+  const time = at => new Date(at).toLocaleTimeString(I18N.locale, { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   const methods = [...new Set([...r.methods, ...Object.keys(r.totals)])];
   const cl = r.closing?.sums || {};
   const off = r.closing && Object.values(r.diff).some(Boolean);
@@ -2511,9 +2513,10 @@ pages.more = async () => {
   const links = [...navFor(role).filter(x => x[0] !== '-' && !inTabs.includes(x[0])).map(x => [x[0], x[1]])];
   const setup = [...(role === 'director' ? [['services', 'Услуги и цены'], ['clients', 'Бонусы и скидки — в «Клиентах»'], ['channels', 'Каналы и город'], ['integrations', 'Площадки: Kaspi']] : []), ...(isMgr() ? [['roles', 'Роли и права']] : [])];
   view().innerHTML = pageHead('Ещё', `${esc(S.user.name)} · ${roleText().toLowerCase()}`) + `<div class="card" style="padding:4px 18px">${links.map(([h, l]) => row(h, l)).join('')}</div>`
-    + (setup.length ? `<h2 class="more-h">Настройки студии</h2><div class="card" style="padding:4px 18px">${setup.map(([h, l]) => row(h, l)).join('')}</div>` : '') + `<div class="card" style="padding:4px 18px"><div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><button class="btn" id="pw2">Сменить пароль</button><button class="btn danger" id="lo">Выйти</button></div></div>`;
+    + (setup.length ? `<h2 class="more-h">Настройки студии</h2><div class="card" style="padding:4px 18px">${setup.map(([h, l]) => row(h, l)).join('')}</div>` : '') + `<div class="card" style="padding:4px 18px"><div class="list-row"><b>Студия</b><span class="muted">${esc(S.tenant.name)}</span></div><div class="list-row"><label for="lang2"><b>Язык</b></label>${I18N.picker('lang2')}</div><div class="list-row"><button class="btn" id="pw2">Сменить пароль</button><button class="btn danger" id="lo">Выйти</button></div></div>`;
   $('#lo').onclick = () => logout();
   $('#pw2').onclick = () => pwModal();
+  $('#lang2').onchange = e => I18N.set(e.target.value);
 };
 
 /* ---------- финансы (директор) ---------- */
@@ -2780,6 +2783,7 @@ pages.reports = async (_, my) => {
 
 /* ---------- запуск ---------- */
 (async function boot() {
+  await I18N.ready;  // словарь языка — до первого экрана
   const fail = e => { $('#app').innerHTML = `<div class="boot"><div class="errbox"><b>${esc(errMsg(e))}</b><div style="margin-top:12px"><button class="btn pri" id="retry">Повторить</button></div></div></div>`; $('#retry').onclick = () => { $('#app').innerHTML = '<div class="boot"><div class="spinner"></div></div>'; boot(); }; };
   try { S.cfg = await api('GET', '/config'); S.today = S.cfg.today; } catch (e) { return fail(e); }
   const t = store.get('crm_token');

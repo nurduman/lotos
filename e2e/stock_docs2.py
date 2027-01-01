@@ -65,7 +65,7 @@ with sync_playwright() as p:
     # 2) директор отменяет накладную
     dr = ctx.new_page(); dr.on("pageerror", lambda e: errs.append(str(e)))
     demo(dr, "director")
-    ent = [e for e in api(dr, "GET", "/fin/entries?kind=expense")["json"]["entries"] if e.get("ref_id") == doc["id"]]
+    ent = [e for e in api(dr, "GET", f"/fin/entries?kind=expense&month={y[:7]}")["json"]["entries"] if e.get("ref_id") == doc["id"]]
     check("расход «Закуп» датой накладной", len(ent) == 1 and ent[0]["day"] == y and ent[0]["amount"] == 20000, ent)
     dr.goto(BASE + "/#stock"); dr.wait_for_selector(".stock-h"); dr.click("#docsBox summary"); dr.wait_for_selector("[data-dcancel]")
     dr.locator(f"[data-dcancel='{doc['id']}']").click(); dr.wait_for_selector("#dc-r")
@@ -76,7 +76,7 @@ with sync_playwright() as p:
     dr.wait_for_selector(".badge.b-cancelled")
     check("накладная помечена «Отменена» с причиной", "Провели дважды" in dr.inner_text("#docs .list-row >> nth=0"))
     check("остаток вернулся", stock(dr)["Розы красные"]["qty"] == rose["qty"])
-    check("расход удалён", not [e for e in api(dr, "GET", "/fin/entries?kind=expense")["json"]["entries"] if e.get("ref_id") == doc["id"]])
+    check("расход удалён", not [e for e in api(dr, "GET", f"/fin/entries?kind=expense&month={y[:7]}")["json"]["entries"] if e.get("ref_id") == doc["id"]])
 
     # 3) «Потери» за месяц
     tul = stock(mg)["Тюльпаны"]
